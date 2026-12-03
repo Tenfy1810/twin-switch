@@ -548,6 +548,22 @@ pub async fn trae_remove_account(client_key: String, account_id: String) -> Resu
     .map_err(|e| e.to_string())?
 }
 
+/// 删除「留在别处」的账号：从已并入承载方的源客户端账号库里删一份。
+/// 后端校验「确实并入」「还没搬入」才动手（见 `trae_vault::remove_merged_account`）。
+#[tauri::command]
+pub async fn trae_vault_remove_merged(
+    target_key: String,
+    from: String,
+    source_id: String,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        trae_vault::remove_merged_account(&target_key, &from, &source_id)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 重命名账号库条目（按账号名管理）。
 #[tauri::command]
 pub async fn trae_rename_account(client_key: String, from_id: String, to_id: String) -> Result<Value, String> {

@@ -975,6 +975,39 @@ pub fn adopt_merged_accounts(target_key: &str, dry_run: bool) -> Result<Value, S
     }))
 }
 
+/// 删除「留在别处」的账号：从**源客户端**（`merged_into == target_key`）的账号库里
+/// 删掉一份还没搬入目标的账号。
+///
+/// 三条安全约定（把 `adopt_merged_accounts` 的搬入约定反过来用）：
+/// - **只删源**：删的是本工具自己的账号库目录，任何客户端的登录态都不碰；
+/// - **只在「还没搬入」时才允许删**：判据是 uid —— 目标库里已有同一 uid（说明搬过
+///   或本来就有）就拒绝，那种清理请走目标账号库自己的「移除」入口，别混在一起；
+/// - 读不出 uid 的账号一律拒删：身份不明的东西不能凭一个目录 id 就动手。
+pub fn remove_merged_account(target_key: &str, from: &str, source_id: &str) -> Result<(), String> {
+    let target = crate::modules::trae_discover::get_client(target_key)
+        .ok_or_else(|| format!("未知客户端: {target_key}"))?;
+    let source = crate::modules::trae_discover::get_client(from)
+        .ok_or_else(|| format!("未知客户端: {from}"))?;
+    if source.merged_into != Some(target_key) {
+        return Err(format!(
+            "{} 并没有并入 {}，不能在这里删它的账号",
+            source.label, target.label
+        ));
+    }
+    let uid = uid_of_account(from, source_id)
+        .ok_or_else(|| "读不出该账号的 uid，拒绝删除（身份不明）".to_string())?;
+    let target_uids: HashSet<String> = list_vault_accounts(target_key)
+        .iter()
+        .filter_map(|id| uid_of_account(target_key, id))
+        .collect();
+    if target_uids.contains(&uid) {
+        return Err(
+            "目标账号库已有同一 uid 的账号（可能已搬入过）：不走「删除别处账号」，要删请到目标账号库那条上操作".into(),
+        );
+    }
+    remove_account(from, source_id)
+}
+
 /// 便捷：uid 字段取值。
 pub fn value_uid(v: &Value) -> Option<String> {
     v.as_i64().map(|i| i.to_string()).or_else(|| v.as_str().map(String::from))
@@ -1332,5 +1365,70 @@ mod adopt_fs_tests {
         assert!(!account.parent().unwrap().join("evil.json").exists(), "越界文件一个都不许落盘");
         assert!(!vault_root().join("evil.json").exists());
         assert_eq!(std::fs::read_to_string(account.join(REL_STORAGE)).unwrap(), "good");
+    }
+
+    /// 「留在别处」的账号可以删除：只删**源**目录，目标端不受影响。
+    #[test]
+    fn remove_merged_deletes_source_only() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _sb = Sandbox::new("remove-merged");
+        seed_solo_account("oauth_a", "u1");
+
+        remove_merged_account("trae-cn", "solo-cn", "oauth_a").unwrap();
+        assert!(
+            !account_dir("solo-cn", "oauth_a").exists(),
+            "源账号目录必须删掉"
+        );
+    }
+
+    /// 目标库里已有同一 uid（搬过或本来就有）⇒ 拒删：那是「清理目标」，不是「删除别处」。
+    #[test]
+    fn remove_merged_refuses_when_target_has_same_uid() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _sb = Sandbox::new("remove-merged-dupe");
+        seed_solo_account("oauth_a", "u1");
+        seed_legacy_copy("oauth_a", "u1"); // trae-cn 里已有同一 uid
+
+        let err = remove_merged_account("trae-cn", "solo-cn", "oauth_a").unwrap_err();
+        assert!(err.contains("uid"), "报错要说清原因：{}", err);
+        assert!(
+            account_dir("solo-cn", "oauth_a").exists(),
+            "拒删时源目录必须原样保留"
+        );
+    }
+
+    /// 源并没有并入目标（key 传错 / 不是承载方）⇒ 拒删，防止误传参数删掉活客户端的账号。
+    #[test]
+    fn remove_merged_refuses_wrong_target() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _sb = Sandbox::new("remove-merged-target");
+        seed_solo_account("oauth_a", "u1");
+
+        // solo-cn 并入的是 trae-cn，不是 trae-intl
+        assert!(remove_merged_account("trae-intl", "solo-cn", "oauth_a").is_err());
+        assert!(account_dir("solo-cn", "oauth_a").exists());
+    }
+
+    /// uid 读不出（档案残缺）⇒ 拒删：身份不明的东西不能凭目录 id 动手。
+    #[test]
+    fn remove_merged_refuses_unreadable_uid() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _sb = Sandbox::new("remove-merged-uid");
+        // 只有 meta.json、没有 storage.json / oauth.json ⇒ uid 无从得知
+        let dir = account_dir("solo-cn", "oauth_bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            meta_path("solo-cn", "oauth_bad"),
+            serde_json::to_string_pretty(&json!({
+                "id": "oauth_bad", "client": "solo-cn", "kind": "carrier",
+                "entries": [], "files": [], "file_count": 0, "total_bytes": 0,
+                "created_at": "2026-10-01T00:00:00+08:00",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(remove_merged_account("trae-cn", "solo-cn", "oauth_bad").is_err());
+        assert!(dir.exists(), "拒删时残档必须原样保留");
     }
 }

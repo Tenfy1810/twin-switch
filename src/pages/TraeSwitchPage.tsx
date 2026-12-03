@@ -342,6 +342,8 @@ export default function TraeSwitchPage() {
    */
   const [mergePending, setMergePending] = useState<TraeAdoptMergedResult | null>(null);
   const [mergeBusy, setMergeBusy] = useState(false);
+  /** 正在删除的「留在别处」账号（`from/source_id`），null = 没在删。 */
+  const [mergeDeleteBusy, setMergeDeleteBusy] = useState<string | null>(null);
   /** 正在看 token 的那个账号（点头像打开）。 */
   const [tokenTarget, setTokenTarget] = useState<TraeVaultEntry | null>(null);
 
@@ -552,6 +554,34 @@ export default function TraeSwitchPage() {
       toast.error("并入账号失败", { description: api.asError(cause) });
     } finally {
       setMergeBusy(false);
+    }
+  }
+
+  /**
+   * 删除「留在别处」的源账号：只删源客户端账号库里的这一份，目标端不受影响。
+   *
+   * ⚠️ 这是**真删**（本地档案不可恢复）—— 先确认；后端还会再校验一遍
+   * 「确实已并入且还没搬入」，拦住误删已搬过的账号。
+   */
+  async function onDeleteMerged(a: TraeAdoptMergedResult["adopted"][number]) {
+    if (!clientKey || mergeDeleteBusy) return;
+    const tail = a.uid ? `…${a.uid.slice(-6)}` : a.source_id;
+    if (
+      !window.confirm(
+        `确定删除 ${a.from_label} 账号库里的「${tail}」？\n` +
+          "只删本地账号档案，不影响任何客户端的登录态；删掉就找不回来了（除非先导出过备份）。",
+      )
+    )
+      return;
+    setMergeDeleteBusy(`${a.from}/${a.source_id}`);
+    try {
+      await api.traeVaultRemoveMerged(clientKey, a.from, a.source_id);
+      toast.success("已删除源账号", { description: `${a.from_label}：${tail}` });
+      await loadMergePending(clientKey);
+    } catch (cause) {
+      toast.error("删除失败", { description: api.asError(cause) });
+    } finally {
+      setMergeDeleteBusy(null);
     }
   }
 
@@ -1590,19 +1620,43 @@ export default function TraeSwitchPage() {
                     点下面的按钮会<strong>只补缺失的文件</strong>（绝不覆盖已有内容、不动载体登录态）。
                   </span>
                 ) : null}
-                <span className="block min-w-0 font-mono text-[11px] break-all text-muted-foreground/80">
-                  {mergePending.adopted
-                    .map((a) => {
+                {mergePending.adopted.length ? (
+                  <span className="block min-w-0 space-y-1">
+                    {mergePending.adopted.map((a) => {
                       // 展示 uid（用户认得），内部 id（`oauth_882023`）只作兜底。
                       const tail = a.uid ? `…${a.uid.slice(-6)}` : a.source_id;
-                      return `${a.from_label}：${tail}`;
-                    })
-                    .join(" · ")}
-                  {mergePending.adopted.length && mergePending.repaired.length ? " · " : ""}
-                  {mergePending.repaired
-                    .map((a) => `${a.id}（补 ${a.files.join(" + ")}）`)
-                    .join(" · ")}
-                </span>
+                      const rowKey = `${a.from}/${a.source_id}`;
+                      return (
+                        <span key={rowKey} className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 font-mono text-[11px] break-all text-muted-foreground/80">
+                            {`${a.from_label}：${tail}`}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 shrink-0 px-2 text-[11px] text-destructive hover:text-destructive"
+                            disabled={mergeDeleteBusy === rowKey}
+                            onClick={() => void onDeleteMerged(a)}
+                          >
+                            {mergeDeleteBusy === rowKey ? (
+                              <Loader2 className="mr-1 size-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="mr-1 size-3" />
+                            )}
+                            删除
+                          </Button>
+                        </span>
+                      );
+                    })}
+                  </span>
+                ) : null}
+                {mergePending.repaired.length ? (
+                  <span className="block min-w-0 font-mono text-[11px] break-all text-muted-foreground/80">
+                    {mergePending.repaired
+                      .map((a) => `${a.id}（补 ${a.files.join(" + ")}）`)
+                      .join(" · ")}
+                  </span>
+                ) : null}
                 <Button
                   size="sm"
                   variant="outline"

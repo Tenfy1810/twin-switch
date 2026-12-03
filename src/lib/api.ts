@@ -855,6 +855,20 @@ export function traeVaultAdoptMerged(
 }
 
 /**
+ * 删除「留在别处」的账号：从源客户端（已并入承载方）的账号库里删一份。
+ *
+ * 只删源、不碰目标库；目标已有同一 uid 或读不出 uid 时后端会拒绝 ——
+ * 那种清理走账号库卡片自己的「移除」。
+ */
+export function traeVaultRemoveMerged(
+  targetKey: string,
+  from: string,
+  sourceId: string,
+): Promise<{ ok: boolean }> {
+  return call("trae_vault_remove_merged", { targetKey, from, sourceId });
+}
+
+/**
  * 账号的 jwt 本体与有效期（点账号头像弹窗用）。**只读、不联网。**
  *
  * 凭证取自该账号自己的档案：优先 `oauth.json`（网页登录凭证），其次它的载体

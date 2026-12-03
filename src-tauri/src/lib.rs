@@ -394,6 +394,7 @@ pub fn run() {
             commands::trae_import_account,
             commands::trae_account_add_token,
             commands::trae_vault_adopt_merged,
+            commands::trae_vault_remove_merged,
             commands::trae_account_token,
             commands::trae_account_token_refresh,
             commands::trae_saved_key,
