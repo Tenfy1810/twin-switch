@@ -394,6 +394,19 @@ pub struct Settings {
     /// 字段说明与提交判据见 [`crate::modules::qinglong`]。
     #[serde(default)]
     pub qinglong: QinglongConfig,
+    /// **真实额度定时采样间隔**（分钟）。
+    ///
+    /// 「今日快照」趋势图的采样节奏：后台循环每 30 秒重读一次这个值，改完**即时生效**
+    /// （不用重启）。默认 60 —— 一天 24 个点足够画出「今天消耗了多少」，又不惹上游；
+    /// 最小 1；**0 = 关闭定时查询**（只剩积分概要卡的「刷新」按钮与签到触发的更新，
+    /// 此时趋势图会退化成「只有收入、没有支出」—— 这是用户自己的选择）。
+    #[serde(default = "default_credit_snapshot_mins")]
+    pub credit_snapshot_mins: u32,
+}
+
+/// `credit_snapshot_mins` 的 serde 缺失键默认值 —— 必须与 `Default` impl 一致。
+fn default_credit_snapshot_mins() -> u32 {
+    60
 }
 
 /// **默认值必须与 serde 的 `default = "..."` 逐项一致** —— 这是本模块唯一的默认值来源。
@@ -430,6 +443,7 @@ impl Default for Settings {
             wb_link_since: 0,
             log: crate::modules::diag_log::DiagLogConfig::default(),
             qinglong: QinglongConfig::default(),
+            credit_snapshot_mins: default_credit_snapshot_mins(),
         }
     }
 }

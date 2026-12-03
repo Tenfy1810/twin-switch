@@ -2807,6 +2807,12 @@ export interface SettingsSnapshot {
    */
   autoLinkWorkbuddySessions: boolean;
   /**
+   * **真实额度定时采样间隔**（分钟）。默认 `60`；最小 `1`；`0` = 关闭定时查询。
+   *
+   * 「今日快照」趋势图的采样节奏 —— 后台循环每 30 秒重读这个值，改完即时生效。
+   */
+  creditSnapshotMins: number;
+  /**
    * **诊断日志**设置（2026-10-26 新增，**默认关闭**）。
    *
    * 用途：有用户报「账号刷新失败 / 401」而开发侧复现不了 —— 只能让出问题那台机器

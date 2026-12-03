@@ -1417,6 +1417,20 @@ export function settingsGet(): Promise<SettingsSnapshot> {
 }
 
 /**
+ * 立刻采一次三平台的**真实额度**（Trae 全客户端 / WorkBuddy 全账号 / Qoder 逐账号）。
+ *
+ * 与后台定时采样共用同一份后端函数 —— 会强制走网络、写各平台缓存并记快照流水
+ * （所以积分概要卡点一下刷新，趋势图也会多一个当前时刻的点）。
+ * 单平台失败不影响其它平台：`ok:false` 时 `errors` 里逐条给原因。
+ */
+export function creditsRefreshNow(): Promise<{
+  ok: boolean;
+  errors: string[];
+}> {
+  return call("credits_refresh_now", {});
+}
+
+/**
  * 写设置（**增量补丁**：只写你给了的字段，没给的一律保持原样）。
  *
  * ⚠️ 别传「整个 SettingSnapshot」—— 那会把另一项用前端自己以为的值覆盖掉
@@ -1455,6 +1469,12 @@ export function settingsSet(patch: {
   workbuddySessionCompareMode?: WbCompareMode;
   /** 切号时是否把 WorkBuddy 会话自动同步给所有账号（写会话库）。 */
   autoLinkWorkbuddySessions?: boolean;
+  /**
+   * 真实额度定时采样间隔（分钟）。
+   * 默认 60；最小 1；**0 = 关闭定时查询**（只剩积分概要卡「刷新」按钮触发的更新）。
+   * 后台循环每 30 秒重读设置，改完即时生效、不用重启。
+   */
+  creditSnapshotMins?: number;
   /** 诊断日志设置（**整块覆盖**：给全量，不是增量）。 */
   log?: DiagLogSettings;
 }): Promise<SettingsSnapshot> {

@@ -268,6 +268,10 @@ export function CreditsSummaryCard() {
   const [data, setData] = useState<Awaited<ReturnType<typeof gather>> | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  /** 「刷新」按钮进行中（联网采真实额度，可能要几秒）。 */
+  const [refreshing, setRefreshing] = useState(false);
+  /** 最近一次「刷新」的部分失败原因（单平台失败不影响其它平台）。 */
+  const [refreshErrors, setRefreshErrors] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -280,6 +284,24 @@ export function CreditsSummaryCard() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  /**
+   * 「刷新」按钮：**联网**采一次三平台真实额度（与后台定时采样共用同一份后端函数
+   * `credits_sample_once`），顺带把当前时刻记进快照流水（趋势图多一个点），
+   * 然后重读缓存刷新界面。失败聚合展示，不打断其它平台的数据。
+   */
+  const refreshReal = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const res = await api.creditsRefreshNow();
+      setRefreshErrors(res.ok ? [] : res.errors);
+    } catch (e) {
+      setRefreshErrors([String(e)]);
+    } finally {
+      setRefreshing(false);
+      await load();
+    }
   }, [load]);
 
   const s = useMemo(() => (data ? summarize(data) : null), [data]);
@@ -297,18 +319,18 @@ export function CreditsSummaryCard() {
           <div>
             <CardTitle className="text-base">积分概要</CardTitle>
             <CardDescription className="mt-1">
-              Trae / WorkBuddy / Qoder 三平台账号的缓存积分与今日快照差值，进入页面时读取，不联网。
+              Trae / WorkBuddy / Qoder 三平台的缓存积分与今日快照差值；「刷新」会联网拉取三平台真实额度并记入快照。
             </CardDescription>
           </div>
           <Button
             variant="outline"
             size="icon"
             className="size-7"
-            title="重新读取"
-            disabled={loading}
-            onClick={() => void load()}
+            title="拉取真实额度（联网，三平台）"
+            disabled={loading || refreshing}
+            onClick={() => void refreshReal()}
           >
-            {loading ? (
+            {loading || refreshing ? (
               <Loader2 className="size-3.5 animate-spin" />
             ) : (
               <RefreshCw className="size-3.5" />
@@ -317,6 +339,12 @@ export function CreditsSummaryCard() {
         </div>
       </CardHeader>
       <CardContent className="pt-0">
+        {refreshErrors.length > 0 && (
+          <p className="mb-2 text-xs leading-5 text-destructive">
+            <TriangleAlert className="mr-1 inline size-3 align-[-2px]" />
+            真实额度拉取部分失败：{refreshErrors.join("；")}
+          </p>
+        )}
         {failed ? (
           <div className="flex h-20 items-center justify-center gap-2 text-xs text-destructive">
             <TriangleAlert className="size-4" />

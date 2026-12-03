@@ -1382,6 +1382,8 @@ pub struct SettingsPatch {
         Option<wb_switch_core::modules::workbuddy_source::CompareMode>,
     /// 切号时是否把 WorkBuddy 的会话自动同步给所有账号（`None` = 不改）。
     pub auto_link_workbuddy_sessions: Option<bool>,
+    /// **真实额度定时采样间隔**（分钟；`None` = 不改；`0` = 关闭定时查询）。
+    pub credit_snapshot_mins: Option<u32>,
     /// **诊断日志**设置（`None` = 不改）。整块覆盖：开关 / 级别 / 保留天数 / 份数 / 单文件上限。
     pub log: Option<wb_switch_core::modules::diag_log::DiagLogConfig>,
 }
@@ -1421,6 +1423,8 @@ fn settings_snapshot(s: &settings::Settings, path: &std::path::Path) -> Value {
         "traeExe": s.trae_exe,
         "workbuddyExe": s.workbuddy_exe,
         "qoderExe": s.qoder_exe,
+        // 真实额度定时采样间隔（分钟；0 = 关闭定时查询）。
+        "creditSnapshotMins": s.credit_snapshot_mins,
         // 诊断日志设置（默认关）。
         "log": {
             "enabled": s.log.enabled,
@@ -1482,6 +1486,11 @@ pub async fn settings_set(patch: SettingsPatch) -> Result<Value, String> {
         }
         if let Some(v) = patch.sync_workbuddy_automations {
             next.sync_workbuddy_automations = v;
+        }
+        if let Some(v) = patch.credit_snapshot_mins {
+            // 0 = 关闭定时查询是**合法语义**（只剩手动刷新）；上不封顶无风险
+            // （最坏只是不再采样），下限「最小 1 分钟」由前端输入框约束。
+            next.credit_snapshot_mins = v;
         }
         if let Some(m) = patch.workbuddy_automation_sync_mode {
             // 值本身是强类型枚举（serde 只认 `skip` / `overwrite`），非法值在
@@ -3216,6 +3225,54 @@ pub async fn workbuddy_credits_query(force: Option<bool>) -> Value {
 #[tauri::command]
 pub async fn workbuddy_credits_one(account_id: String) -> Value {
     workbuddy_credits::query_one(&account_id).await
+}
+
+/// 采一次三平台的**真实额度**：强制查询 → 写各平台缓存 → 记快照流水。
+///
+/// 两个调用方共用这一份函数（[后台定时采样循环](lib.rs) 与 积分概要卡的「刷新」按钮），
+/// 保证「按钮看到的」与「趋势图记下的」永远同源 —— 不然按钮刷新完，
+/// 快照流水里却没有这一笔，趋势图会少一个点。
+///
+/// 单平台失败不影响其它平台（错误聚合返回，`ok:false` 时 `errors` 里逐条给原因）。
+pub async fn credits_sample_once() -> Value {
+    let mut errors: Vec<String> = Vec::new();
+
+    // Trae：全部客户端扫一遍（内部有缓存窗口，force 只为跳过它）。
+    if let Err(e) = trae_credits_query(None, Some(true)).await {
+        errors.push("Trae：".to_string() + &e);
+    }
+    // WorkBuddy：所有账号一遍。
+    let wb = workbuddy_credits_query(Some(true)).await;
+    if wb.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        errors.push(format!(
+            "WorkBuddy：{}",
+            wb.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("未知错误")
+        ));
+    }
+    // Qoder：没有「批量刷新」命令，逐账号只读查一次额度（失败不影响其它账号）。
+    for region in [
+        wb_switch_core::modules::qoder_realm::QoderRegion::Cn,
+        wb_switch_core::modules::qoder_realm::QoderRegion::Global,
+    ] {
+        let Ok(accounts) = wb_switch_core::modules::qoder_accounts::list(region) else {
+            continue;
+        };
+        for acc in accounts {
+            if let Err(e) = wb_switch_core::modules::qoder_api::refresh_account(&acc).await {
+                errors.push(format!("Qoder {}：", acc.label()) + &e);
+            }
+        }
+    }
+
+    json!({ "ok": errors.is_empty(), "errors": errors })
+}
+
+/// 积分概要卡的「刷新」按钮：立刻采一次真实额度（不走缓存）。
+#[tauri::command]
+pub async fn credits_refresh_now() -> Value {
+    credits_sample_once().await
 }
 
 // ---------------------------------------------------------------------------

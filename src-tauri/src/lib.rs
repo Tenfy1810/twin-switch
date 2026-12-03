@@ -229,39 +229,45 @@ pub fn run() {
             // 采样点会稀到只剩「每日重置」，看起来只有收入、没有支出
             // （2026-11-17 用户反馈「消耗了却看不到、Trae 完全没数据、Qoder 也不对」）。
             //
-            // 默认 60 分钟：一天 24 个点足够画出「今天消耗了多少」，
-            // 又不会让上游觉得被刷（每次只是查一次额度，不是签到）。
-            // 排查时可 `TWIN_CREDIT_SNAPSHOT_SECS=120` 加速验证（下限 60 秒）。
+            // 间隔在「设置」页可配（分钟，默认 60，0 = 关闭）。循环每 30 秒重读一次
+            // 设置，改完**即时生效**、不用重启；`TWIN_CREDIT_SNAPSHOT_SECS` 环境变量
+            // 仍然优先（排查时临时加速用，下限 60 秒）。采样本体在
+            // `commands::credits_sample_once` —— 与概要卡「刷新」按钮共用同一份。
             tauri::async_runtime::spawn(async move {
-                let secs = std::env::var("TWIN_CREDIT_SNAPSHOT_SECS")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                    .filter(|v| *v >= 60)
-                    .unwrap_or(60 * 60);
+                let mut next_run: Option<std::time::Instant> = None;
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-                    // Trae：全部客户端扫一遍（内部有缓存窗口，force 只为跳过它）。
-                    if let Err(e) = commands::trae_credits_query(None, Some(true)).await {
-                        eprintln!("[credit-snapshot] Trae 查询失败：{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    // 环境变量优先（仅排查用）：转成分钟口径，下限 1 分钟。
+                    let env_secs = std::env::var("TWIN_CREDIT_SNAPSHOT_SECS")
+                        .ok()
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .filter(|v| *v >= 60);
+                    let mins: u32 = match env_secs {
+                        Some(s) => ((s / 60).max(1)) as u32,
+                        None => wb_switch_core::modules::settings::load().credit_snapshot_mins,
+                    };
+                    if mins == 0 {
+                        // 用户显式关闭：清掉到点时间；改回非 0 后从「下一次间隔」重新起算。
+                        next_run = None;
+                        continue;
                     }
-                    // WorkBuddy：所有账号一遍。
-                    let wb = commands::workbuddy_credits_query(Some(true)).await;
-                    if wb.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-                        eprintln!("[credit-snapshot] WorkBuddy 查询失败：{}", wb.get("error").cloned().unwrap_or_default());
+                    let step = std::time::Duration::from_secs(mins as u64 * 60);
+                    let Some(run_at) = next_run else {
+                        // 首次（或从关闭切回开启）：从现在起算下一个间隔，不立即采样
+                        // —— 启动时账号库未必就绪，也不该因 30 秒 tick 多出一次额外查询。
+                        next_run = Some(std::time::Instant::now() + step);
+                        continue;
+                    };
+                    if std::time::Instant::now() < run_at {
+                        continue;
                     }
-                    // Qoder：没有「批量刷新」命令，逐账号只读查一次额度（失败不影响其它账号）。
-                    for region in [
-                        wb_switch_core::modules::qoder_realm::QoderRegion::Cn,
-                        wb_switch_core::modules::qoder_realm::QoderRegion::Global,
-                    ] {
-                        let Ok(accounts) = wb_switch_core::modules::qoder_accounts::list(region) else {
-                            continue;
-                        };
-                        for acc in accounts {
-                            if let Err(e) = wb_switch_core::modules::qoder_api::refresh_account(&acc).await {
-                                eprintln!("[credit-snapshot] Qoder {} 查询失败：{e}", acc.label());
-                            }
-                        }
+                    next_run = Some(std::time::Instant::now() + step);
+                    let out = commands::credits_sample_once().await;
+                    if out.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                        eprintln!(
+                            "[credit-snapshot] 采样部分失败：{:?}",
+                            out.get("errors").cloned().unwrap_or_default()
+                        );
                     }
                 }
             });
@@ -451,6 +457,7 @@ pub fn run() {
             commands::trae_wb_cleanup_empty_trash,
             commands::settings_get,
             commands::settings_set,
+            commands::credits_refresh_now,
             commands::diag_log_status,
             commands::diag_log_tail,
             commands::diag_log_clear,

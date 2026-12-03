@@ -125,6 +125,8 @@ export default function SettingsPage() {
   const [mergingAuto, setMergingAuto] = useState(false);
   /** 切号是否自动把会话同步给所有账号（null = 还没读到设置）。 */
   const [autoLinkSessions, setAutoLinkSessions] = useState<boolean | null>(null);
+  /** 真实额度定时采样间隔（分钟草稿；0 = 关闭定时查询）。 */
+  const [snapshotMins, setSnapshotMins] = useState<number | null>(null);
   const [wbDraft, setWbDraft] = useState<string>("");
   const [probingWb, setProbingWb] = useState(false);
   /** Qoder 两个区域的主程序路径草稿（`cn | global → 路径`，空 = 自动探测）。 */
@@ -171,6 +173,7 @@ export default function SettingsPage() {
       setSyncMode(s.workbuddyAutomationSyncMode ?? "skip");
       setCompareMode(s.workbuddySessionCompareMode ?? "full");
       setAutoLinkSessions(s.autoLinkWorkbuddySessions ?? false);
+      setSnapshotMins(s.creditSnapshotMins ?? 60);
       setLogDraft(s.log ?? null);
       void loadClients(false);
       void refreshLogStatus();
@@ -186,6 +189,7 @@ export default function SettingsPage() {
       setSyncMode(null);
       setCompareMode(null);
       setAutoLinkSessions(null);
+      setSnapshotMins(null);
       setLogDraft(null);
       setLogStatus(null);
       setError(api.asError(cause));
@@ -215,6 +219,8 @@ export default function SettingsPage() {
         workbuddyAutomationSyncMode: syncMode ?? "skip",
         workbuddySessionCompareMode: compareMode ?? "full",
         autoLinkWorkbuddySessions: autoLinkSessions ?? false,
+        // 真实额度定时采样间隔：0 = 关闭定时查询；前端夹到 0..1440 分钟。
+        creditSnapshotMins: snapshotMins ?? 60,
         // 日志整块覆盖（后端会 sanitized 夹区间，回读值再刷表单）。
         ...(logDraft ? { log: logDraft } : {}),
       });
@@ -230,6 +236,7 @@ export default function SettingsPage() {
       setSyncMode(next.workbuddyAutomationSyncMode ?? "skip");
       setCompareMode(next.workbuddySessionCompareMode ?? "full");
       setAutoLinkSessions(next.autoLinkWorkbuddySessions ?? false);
+      setSnapshotMins(next.creditSnapshotMins ?? 60);
       setLogDraft(next.log ?? null);
       void refreshLogStatus();
       // 路径改了 ⇒ 让探测结果跟着刷新（否则下面那几行还挂着「未找到」）。
@@ -260,6 +267,11 @@ export default function SettingsPage() {
           }
           if ((snap.autoLinkWorkbuddySessions ?? false) !== next.autoLinkWorkbuddySessions) {
             changed.push(`切号同步会话：${next.autoLinkWorkbuddySessions ? "开" : "关"}`);
+          }
+          if ((snap.creditSnapshotMins ?? 60) !== next.creditSnapshotMins) {
+            changed.push(
+              `真实额度采样间隔：${next.creditSnapshotMins === 0 ? "已关闭" : `${next.creditSnapshotMins} 分钟`}`,
+            );
           }
           if (JSON.stringify(snap.backupRetention) !== JSON.stringify(next.backupRetention)) {
             changed.push("备份保留策略");
@@ -296,6 +308,7 @@ export default function SettingsPage() {
       (syncMode ?? "skip") !== (snap.workbuddyAutomationSyncMode ?? "skip") ||
       (compareMode ?? "full") !== (snap.workbuddySessionCompareMode ?? "full") ||
       (autoLinkSessions ?? false) !== (snap.autoLinkWorkbuddySessions ?? false) ||
+      (snapshotMins ?? 60) !== (snap.creditSnapshotMins ?? 60) ||
       (!!logDraft && JSON.stringify(logDraft) !== JSON.stringify(snap.log)));
 
   /** 放弃**所有**草稿改动。
@@ -313,6 +326,7 @@ export default function SettingsPage() {
     setSyncMode(snap.workbuddyAutomationSyncMode ?? "skip");
     setCompareMode(snap.workbuddySessionCompareMode ?? "full");
     setAutoLinkSessions(snap.autoLinkWorkbuddySessions ?? false);
+    setSnapshotMins(snap.creditSnapshotMins ?? 60);
     setLogDraft(snap.log ?? null);
   }
 
@@ -738,6 +752,42 @@ export default function SettingsPage() {
                   </span>
                 </span>
               </label>
+
+              {/* ── 真实额度定时采样间隔 ────────────────────────────────
+                  「今日快照」趋势图的采样节奏：后台循环每 30 秒重读这个值，
+                  改完保存即生效、不用重启。0 = 关闭定时查询 —— 趋势图只剩
+                  积分概要卡「刷新」按钮与签到触发的采样点。 */}
+              <div className="ml-0 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-3">
+                <label className="flex flex-wrap items-center gap-2 text-sm" htmlFor="credit-snapshot-mins">
+                  <span className="font-medium">真实额度定时采样：</span>
+                  <Input
+                    id="credit-snapshot-mins"
+                    type="number"
+                    min={0}
+                    max={1440}
+                    step={1}
+                    className="h-8 w-24"
+                    disabled={snapshotMins === null}
+                    value={snapshotMins ?? ""}
+                    onChange={(e) => {
+                      const v = Math.round(e.target.valueAsNumber);
+                      setSnapshotMins(Number.isFinite(v) ? Math.min(1440, Math.max(0, v)) : 0);
+                    }}
+                  />
+                  <span className="text-xs text-muted-foreground">分钟（默认 60，最小 1，0 = 不查询）</span>
+                </label>
+                <span className="w-full text-xs leading-5 text-muted-foreground">
+                  后台按这个间隔联网查三平台真实额度并记入快照流水 —— Trae / WorkBuddy
+                  没有官方用量端点，消耗量靠相邻两笔做差，间隔越长「今日快照」越粗。
+                  改完点「保存」即生效，不用重启。已保存：
+                  <strong className="text-foreground">
+                    {(snap.creditSnapshotMins ?? 60) === 0 ? "已关闭" : `${snap.creditSnapshotMins ?? 60} 分钟`}
+                  </strong>
+                  {(snapshotMins ?? 60) !== (snap.creditSnapshotMins ?? 60) ? (
+                    <strong className="text-amber-700 dark:text-amber-400"> —— 尚未保存</strong>
+                  ) : null}
+                </span>
+              </div>
 
               {/* ── 会话比对方式 ─────────────────────────────────────────
                   关联会话/重复标题的比对口径。逐行全量是历史行为（权威结论），
