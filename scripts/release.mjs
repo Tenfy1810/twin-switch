@@ -37,7 +37,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const OWNER = "bean0283";
+const OWNER = "Tenfy1810";
 const REPO = "twin-switch";
 
 const argv = process.argv.slice(2);

@@ -1132,6 +1132,7 @@ pub async fn chat_once(
     //    带 tools 的请求上游 2 秒内返回空正文 + 两个 tool_call 分片，我们只拿到
     //    「正文 = ""」，返回 200 ⇒ 客户端「已完成 + 一片空白」（2026-10-24 实测）。
     let mut calls: Vec<crate::modules::gateway_server::ToolCallAcc> = Vec::new();
+    let mut last_call: Option<usize> = None;
     let mut finish: Option<String> = None;
     // ★ 有没有真的读到上游的 usage 帧。收尾帧（`{"choices":[],"usage":{…}}`）是**紧跟**
     //   `finish_reason` 之后单独一帧发的 —— 以前一看到 finish_reason 就 break，
@@ -1148,6 +1149,7 @@ pub async fn chat_once(
                        errors: &mut Vec<String>,
                        finished: &mut bool,
                        calls: &mut Vec<crate::modules::gateway_server::ToolCallAcc>,
+                       last_call: &mut Option<usize>,
                        finish: &mut Option<String>,
                        usage_seen: &mut bool| {
         let line = line.trim();
@@ -1241,7 +1243,11 @@ pub async fn chat_once(
                     // 工具调用：OpenAI 分片形态（同一个 index 多片，名字只在第一片）。
                     if let Some(list) = d.get("tool_calls").and_then(Value::as_array) {
                         for one in list {
-                            crate::modules::gateway_server::absorb_tool_call(calls, one);
+                            crate::modules::gateway_server::absorb_tool_call(
+                                calls,
+                                &mut *last_call,
+                                one,
+                            );
                         }
                     }
                 }
@@ -1252,7 +1258,11 @@ pub async fn chat_once(
                     // 非流式形态的完整调用也收（有的模型直接一次给全）。
                     if let Some(list) = m.get("tool_calls").and_then(Value::as_array) {
                         for one in list {
-                            crate::modules::gateway_server::absorb_tool_call(calls, one);
+                            crate::modules::gateway_server::absorb_tool_call(
+                                calls,
+                                &mut *last_call,
+                                one,
+                            );
                         }
                     }
                 }
@@ -1306,6 +1316,7 @@ pub async fn chat_once(
                 &mut errors,
                 &mut finished,
                 &mut calls,
+                &mut last_call,
                 &mut finish,
                 &mut usage_seen,
             );
@@ -1330,6 +1341,7 @@ pub async fn chat_once(
             &mut errors,
             &mut finished,
             &mut calls,
+            &mut last_call,
             &mut finish,
             &mut usage_seen,
         );

@@ -25,7 +25,7 @@ use crate::modules::config::{
 
 /// 应用当前版本（来自 `Cargo.toml` 的 `package.version`）。
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const GITHUB_OWNER: &str = "bean0283";
+pub const GITHUB_OWNER: &str = "Tenfy1810";
 pub const GITHUB_REPO: &str = "twin-switch";
 
 /// 成功结果缓存有效期（6 小时）。后台周期检查（30 分钟一轮）多数轮次命中缓存、
@@ -325,25 +325,25 @@ mod tests {
 
     #[test]
     fn updater_manifest_urls_prefers_merged_then_platform() {
-        let urls = updater_manifest_urls("bean0283", "twin-switch", "windows", "x86_64");
+        let urls = updater_manifest_urls("Tenfy1810", "twin-switch", "windows", "x86_64");
         assert_eq!(
             urls,
             vec![
-                "https://github.com/bean0283/twin-switch/releases/latest/download/latest.json",
-                "https://github.com/bean0283/twin-switch/releases/latest/download/latest-windows-x86_64.json",
+                "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest.json",
+                "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest-windows-x86_64.json",
             ]
         );
     }
 
     #[test]
     fn updater_manifest_urls_normalizes_darwin_to_macos() {
-        let urls = updater_manifest_urls("bean0283", "twin-switch", "darwin", "aarch64");
+        let urls = updater_manifest_urls("Tenfy1810", "twin-switch", "darwin", "aarch64");
         assert!(urls[1].ends_with("latest-macos-aarch64.json"), "{urls:?}");
     }
 
     #[test]
     fn version_constants_point_at_the_real_repo() {
-        assert_eq!(GITHUB_OWNER, "bean0283");
+        assert_eq!(GITHUB_OWNER, "Tenfy1810");
         assert_eq!(GITHUB_REPO, "twin-switch");
         assert!(!APP_VERSION.is_empty());
     }

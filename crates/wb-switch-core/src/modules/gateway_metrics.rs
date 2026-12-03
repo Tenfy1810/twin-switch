@@ -17,6 +17,7 @@
 //! | `prompt_tokens` / `completion_tokens` | 上游给的用量；缺就写 `null`，**绝不写 0 冒充** |
 //! | `cachedTokens` | 上下文缓存命中数；`null` = 上游根本没给这项统计（如 Trae 渠道） |
 //! | `msgs` / `tools` / `chars` / `folded` | 请求体规模 + 折叠掉的历史工具结果条数 |
+//! | `paired` | 配对整形修掉的条数（悬空工具结果 / 孤儿调用批次 / 邻接挪动） |
 //!
 //! ⚠️ 纪律：`ok:false` 的行必须带 `error` 原文；用量没拿到就写 `null`。
 //! 「空」和「失败」不许长得一样，这条在日志里同样成立。
@@ -44,6 +45,8 @@ pub struct Trace {
     pub tools_chars: usize,
     /// 被折叠（截断）的历史工具结果条数。
     pub folded: usize,
+    /// 配对整形修掉的条数（悬空工具结果 / 孤儿调用批次 / 邻接挪动）。
+    pub paired: usize,
     pub failovers: usize,
     /// 是否撞上过上游排队。
     pub queued: bool,
@@ -111,6 +114,7 @@ impl Trace {
             chars: 0,
             tools_chars: 0,
             folded: 0,
+            paired: 0,
             failovers: 0,
             queued: false,
             queued_retries: 0,
@@ -233,6 +237,7 @@ impl Trace {
             "chars": self.chars,
             "tools_chars": self.tools_chars,
             "folded": self.folded,
+            "paired": self.paired,
             "conv": self.conv,
             "error": if flat.is_empty() { Value::Null } else { json!(flat) },
         });

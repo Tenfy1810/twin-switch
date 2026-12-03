@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TwinSwitch",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "identifier": "com.twinswitch.cn",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -47,9 +47,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVDMDQyRTAyRjlEQUI4QzEKUldUQnVOcjVBaTRFN0l1cGFIakg2TlVOWUk1RXRqWWJLK0RtL3pJOTkvK1VBRVNBeGFoSWVLbXcK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZDREVCNDI3NTVFMTAwODEKUldTQkFPRlZKN1RlYkRVbTRjRm5pNDc3QzY0WTJDSHFqOVE5ZVZxSnA4Ukt2WWU5clRmY01lVkYK",
       "endpoints": [
-        "https://github.com/bean0283/twin-switch/releases/latest/download/latest.json"
+        "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest.json"
       ]
     }
   }

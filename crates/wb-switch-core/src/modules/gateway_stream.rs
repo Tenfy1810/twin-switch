@@ -117,6 +117,8 @@ pub struct Prep {
     /// 工具 schema 的字符数（`chars` 只算 messages）。判断「要不要瘦身」时两个数一起看。
     pub tools_chars: usize,
     pub folded: usize,
+    /// 配对整形修掉的条数（删掉的悬空工具结果 + 摘掉的孤儿调用批次）。
+    pub paired: usize,
 }
 
 /// 请求体预处理：**只做确定性的、与轮次无关的整理**。
@@ -152,8 +154,141 @@ pub fn prepare(obj: &mut serde_json::Map<String, Value>) -> Prep {
     };
     prep.msgs = msgs.len();
     prep.chars = serde_json::to_string(&*msgs).map(|s| s.len()).unwrap_or(0);
+    prep.paired = pair_tool_results(msgs);
     prep.folded = fold_history(msgs);
     prep
+}
+
+/// 一条 assistant 消息里的工具调用 id 批次（没有调用 ⇒ `None`）。
+fn tool_call_batch(m: &Value) -> Option<Vec<String>> {
+    let calls = m.get("tool_calls")?.as_array()?;
+    if calls.is_empty() {
+        return None;
+    }
+    Some(
+        calls
+            .iter()
+            .map(|c| c.get("id").and_then(Value::as_str).unwrap_or("").to_string())
+            .collect(),
+    )
+}
+
+fn is_tool_msg(m: &Value) -> bool {
+    m.get("role").and_then(Value::as_str) == Some("tool")
+}
+
+fn is_assistant_msg(m: &Value) -> bool {
+    m.get("role").and_then(Value::as_str) == Some("assistant")
+}
+
+/// 工具结果配对整形（移植自老仓库 `cleanup_orphan_tool_history` + 出站序列不变量）。
+///
+/// 上游对 `assistant.tool_calls` 与 `role:"tool"` 做**序列**校验：每条工具调用必须
+/// 紧跟 id 一一对应的工具结果，不自洽时整单被拒（`400 tool_call_sequence_broken`）。
+/// 历史被客户端裁剪 / 某个工具被丢弃时会出现孤儿。
+///
+/// 规则（与老仓库逐条一致）：
+/// - 保留集 = `assistant.tool_calls[].id` ∩ `role=="tool"` 的 `tool_call_id`；
+/// - assistant 消息只要**批内任一** id 不在保留集 → **整批**删除 `tool_calls`（保留正文）；
+/// - `role:"tool"` 且 id 不在**存活批次**集合 → **整条消息删除**。
+///   ★ 用「存活批次」而非「保留集」：批次 `[A,B]` 只有 `A` 有结果时，整批因 `B`
+///   是孤儿被删，此时若按保留集放行，`A` 的结果就会悬空 —— 删除与放行必须以
+///   **同一套 id** 为准。
+/// - 邻接整形：assistant 带存活调用之后若被文本消息隔开、且其后（下一条 assistant
+///   之前）存在连续 tool 段 → 把隔断块移到 tool 段之后（Claude Code「用户插话 /
+///   中断反馈」会发出这种形状）。
+///
+/// 返回修掉的条数（删掉的悬空结果 + 摘掉的孤儿批次 + 邻接挪动次数）。
+/// ⚠️ 纯函数：同样的历史必须整出同样的字节，否则前缀缓存失效（与折叠同一条纪律）。
+fn pair_tool_results(msgs: &mut Vec<Value>) -> usize {
+    use std::collections::HashSet;
+
+    let mut call_ids: HashSet<String> = HashSet::new();
+    let mut result_ids: HashSet<String> = HashSet::new();
+    for m in msgs.iter() {
+        match m.get("role").and_then(Value::as_str) {
+            Some("tool") => {
+                let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+                if !id.is_empty() {
+                    result_ids.insert(id.to_string());
+                }
+            }
+            Some("assistant") => {
+                for id in tool_call_batch(m).unwrap_or_default() {
+                    if !id.is_empty() {
+                        call_ids.insert(id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if call_ids.is_empty() && result_ids.is_empty() {
+        return 0;
+    }
+
+    let keep: HashSet<String> = call_ids.intersection(&result_ids).cloned().collect();
+    let mut fixed = 0usize;
+
+    // 第一趟：裁决每个 assistant 批次，记录真正存活的 tool_call id。
+    let mut surviving: HashSet<String> = HashSet::new();
+    for m in msgs.iter_mut() {
+        let Some(batch) = tool_call_batch(m) else {
+            continue;
+        };
+        let Some(obj) = m.as_object_mut() else {
+            continue;
+        };
+        if batch.iter().any(|id| !keep.contains(id)) {
+            obj.remove("tool_calls");
+            fixed += 1;
+        } else {
+            surviving.extend(batch);
+        }
+    }
+
+    // 第二趟：工具结果只认存活批次。
+    let before = msgs.len();
+    msgs.retain(|m| {
+        if !is_tool_msg(m) {
+            return true;
+        }
+        let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+        surviving.contains(id)
+    });
+    fixed += before - msgs.len();
+
+    // 第三趟：邻接整形 —— [assistant(tc), 文本…, tool…] → [assistant(tc), tool…, 文本…]。
+    // 只在下一条 assistant 之前找 tool 段（跨 assistant 的挪动会改变轮次语义，不做）。
+    let mut i = 0usize;
+    while i < msgs.len() {
+        let has_calls = tool_call_batch(&msgs[i])
+            .map(|batch| !batch.is_empty() && batch.iter().all(|id| surviving.contains(id)))
+            .unwrap_or(false);
+        if !has_calls {
+            i += 1;
+            continue;
+        }
+        let mut k = i + 1;
+        while k < msgs.len() && !is_tool_msg(&msgs[k]) && !is_assistant_msg(&msgs[k]) {
+            k += 1;
+        }
+        if k < msgs.len() && is_tool_msg(&msgs[k]) && k > i + 1 {
+            let mut e = k;
+            while e < msgs.len() && is_tool_msg(&msgs[e]) {
+                e += 1;
+            }
+            let block: Vec<Value> = msgs.drain(i + 1..k).collect();
+            // drain 之后 tool 段落在 [i+1, i+1+段长)，隔断块插到段后。
+            let at = i + 1 + (e - k);
+            msgs.splice(at..at, block);
+            fixed += 1;
+            i = at;
+            continue;
+        }
+        i += 1;
+    }
+    fixed
 }
 
 /// 折叠老的工具结果。返回折叠条数（0 = 没折，可能是没超门槛或都很短）。
@@ -806,9 +941,18 @@ pub struct Emitter {
     role_sent: bool,
     /// 工具调用在这里累积，**收尾时一次性发出去**（见 [`Emitter::finish_frames`]）。
     calls: Vec<ToolCallAcc>,
+    /// 最近被写入的工具调用槽位（无 index 无 id 的续写帧落到这里，见
+    /// `absorb_tool_call`）。
+    last_call: Option<usize>,
     content_seen: bool,
     /// 本次请求的工具定义：收尾时按 schema 校正参数类型（模型常把 number/bool 写成字符串）。
     tools: Value,
+    /// 泄漏回声守卫的扣帧区（`None` = 守卫关闭）。
+    ///
+    /// qoder 上游会把工具调用写成 `[assistant 请求调用工具]` + JSON 数组泄漏在正文里。
+    /// 守卫开着时，看起来是回声开头的正文先扣在这里不发；放行（显然不是回声）就整段
+    /// 发出，收尾时还没放行的就做整段还原裁决（见 `finish_frames`）。
+    leak_hold: Option<String>,
 }
 
 impl Emitter {
@@ -819,8 +963,10 @@ impl Emitter {
             created: crate::modules::qoder_accounts::now_ms() / 1000,
             role_sent: false,
             calls: Vec::new(),
+            last_call: None,
             content_seen: false,
             tools: Value::Null,
+            leak_hold: None,
         }
     }
 
@@ -828,6 +974,52 @@ impl Emitter {
     pub fn with_tools(mut self, tools: &Value) -> Self {
         self.tools = tools.clone();
         self
+    }
+
+    /// 开启泄漏回声守卫（只在 qoder + 声明了 tools 的请求上开，见 `gateway_server::qoder_stream`）。
+    pub fn with_leak_guard(mut self, on: bool) -> Self {
+        self.leak_hold = on.then(String::new);
+        self
+    }
+
+    /// 守卫是否还扣着正文（空流判定要用：扣着≠没有内容）。
+    pub fn hold_pending(&self) -> bool {
+        self.leak_hold.as_ref().map(|h| !h.is_empty()).unwrap_or(false)
+    }
+
+    /// 扣帧区的最终裁决（在 `finish_frames` 里最先执行）。
+    ///
+    /// 返回 `(要放行的正文, 还原出的工具调用)`，二者**恰有一个**非空：
+    /// - 已有结构化调用 ⇒ 丢弃扣帧文本（绝不合成第二组 —— 客户端会把同一组工具执行两遍）；
+    /// - 整段是合法回声 ⇒ 还原成调用、正文丢弃；
+    /// - 其余（散文、截断的回声）⇒ 原文放行（fail-open：宁可让用户看见半句标记，
+    ///   也不静默丢正文把「说了话」伪装成「什么都没有」）。
+    fn leak_resolve(&mut self) -> (String, Vec<Value>) {
+        let Some(hold) = self.leak_hold.take() else {
+            return (String::new(), Vec::new());
+        };
+        if hold.trim().is_empty() {
+            return (String::new(), Vec::new());
+        }
+        let has_structured = !crate::modules::gateway_server::finalize_tool_calls(&self.calls)
+            .is_empty();
+        if has_structured {
+            return (String::new(), Vec::new());
+        }
+        let allowed = crate::modules::gateway_server::allowed_tool_names(&self.tools);
+        let allowed = allowed.as_ref();
+        let (mut calls, _) = crate::modules::gateway_server::parse_leaked_tool_calls(&hold, allowed);
+        if calls.is_none() {
+            let (tolerant, _) =
+                crate::modules::gateway_server::parse_leaked_tool_calls_with_trailing(
+                    &hold, allowed,
+                );
+            calls = tolerant;
+        }
+        match calls {
+            Some(calls) => (String::new(), calls),
+            None => (hold, Vec::new()),
+        }
     }
 
     fn frame(&mut self, mut delta: Value, finish: Option<Value>) -> String {
@@ -878,12 +1070,33 @@ impl Emitter {
         for d in ds {
             match d {
                 Delta::Content(t) => {
-                    text.push_str(t);
-                    self.content_seen = true;
+                    // 泄漏回声守卫：看起来是回声开头的正文先扣住不发（首帧若是散文，
+                    // 分类器立刻放行 ⇒ 回执延迟至多一帧）。
+                    if let Some(hold) = self.leak_hold.as_mut() {
+                        hold.push_str(t);
+                        let force = hold.len() > crate::modules::gateway_server::LEAK_HOLD_CAP;
+                        if force || crate::modules::gateway_server::leak_hold_release(hold) {
+                            let released = std::mem::take(hold);
+                            self.content_seen = true;
+                            text.push_str(&released);
+                        }
+                    } else {
+                        text.push_str(t);
+                        self.content_seen = true;
+                    }
                 }
                 Delta::Reasoning(t) => think.push_str(t),
                 Delta::ToolCall(c) => {
-                    crate::modules::gateway_server::absorb_tool_call(&mut self.calls, c)
+                    // 上游给了结构化调用 ⇒ 扣帧区里那段（若有）几乎必然是回声正文，
+                    // 直接丢弃 —— 绝不既发正文又合成第二组工具调用（客户端会执行两遍）。
+                    if let Some(hold) = self.leak_hold.as_mut() {
+                        hold.clear();
+                    }
+                    crate::modules::gateway_server::absorb_tool_call(
+                        &mut self.calls,
+                        &mut self.last_call,
+                        c,
+                    )
                 }
                 // Finish / Usage 由外层收尾时统一处理。
                 Delta::Finish(_) | Delta::Usage(_) => {}
@@ -905,12 +1118,24 @@ impl Emitter {
     /// 客户端拿到完整集合才能把多个调用**并发**执行。以前一个一个发、
     /// 甚至只发最后一个，客户端只能串行，串行就多叠几轮 TTFT（L2-2）。
     pub fn finish_frames(&mut self, finish: Option<String>, usage: &Value) -> String {
+        // 泄漏回声裁决必须**最先**做：还原出的正文 / 工具调用都要走下面的统一发帧，
+        // 且内容帧必须落在 tool_calls / finish 帧之前（SSE 语义顺序）。
+        let (leaked_text, leaked_calls) = self.leak_resolve();
+        if !leaked_text.is_empty() {
+            self.content_seen = true;
+        }
         let mut calls = crate::modules::gateway_server::finalize_tool_calls(&self.calls);
+        if !leaked_calls.is_empty() {
+            calls.extend(leaked_calls);
+        }
         // 模型给的参数类型不一定合 schema（常见：`"wait": "true"` / `"timeoutMs": "30000"`）。
         // 客户端是**按 schema 校验**的，类型不对直接报 invalid arguments —— 必须在交出前纠回。
         crate::modules::gateway_server::coerce_tool_call_args(&mut calls, &self.tools);
         let has_calls = !calls.is_empty();
         let mut out = String::new();
+        if !leaked_text.is_empty() {
+            out.push_str(&self.frame(json!({ "content": leaked_text }), None));
+        }
         if has_calls {
             out.push_str(&self.frame(json!({ "tool_calls": calls }), None));
         }
@@ -1048,7 +1273,9 @@ async fn pump_reader(
             let _ = tx.send(Ok(Bytes::from(em.error_frames(&e)))).await;
             trace.finish(false, 502, &e);
         }
-        None if !em.content_seen && em.calls.is_empty() => {
+        None if !em.content_seen && em.calls.is_empty() && !em.hold_pending() => {
+            // ⚠️ hold_pending 也算「有内容」：整条回复都是被扣住的回声时，
+            //    要先让 finish_frames 做还原裁决，不能在这里误报「空流」。
             let _ = tx
                 .send(Ok(Bytes::from(
                     em.error_frames("上游返回了流，但既没有正文也没有工具调用"),
@@ -1629,5 +1856,173 @@ mod live_stream_tests {
             before,
             "响应体丢弃后不该还挂在「正在跑」"
         );
+    }
+}
+
+#[cfg(test)]
+mod tool_pair_tests {
+    use super::*;
+
+    fn roles(msgs: &[Value]) -> Vec<String> {
+        msgs.iter()
+            .map(|m| {
+                m.get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// 孤儿批次整批删（保留正文），配对完整的批次不动。
+    #[test]
+    fn orphan_batch_is_dropped_wholesale() {
+        let mut msgs = vec![
+            json!({"role":"user","content":"查天气"}),
+            json!({"role":"assistant","content":"我来查","tool_calls":[
+                {"id":"call_a","type":"function","function":{"name":"get_weather","arguments":"{}"}},
+                {"id":"call_b","type":"function","function":{"name":"get_weather","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"call_a","content":"晴"}),
+        ];
+        let fixed = pair_tool_results(&mut msgs);
+        assert_eq!(fixed, 2, "批次 [a,b] 只有 a 有结果：整批摘除 + a 的结果随删");
+        let assistant = &msgs[1];
+        assert!(
+            assistant.get("tool_calls").is_none(),
+            "孤儿批次必须整批删除：{assistant}"
+        );
+        assert_eq!(assistant["content"], "我来查", "正文必须保留");
+        assert_eq!(roles(&msgs), vec!["user", "assistant"], "无主的结果不许残留");
+    }
+
+    /// 悬空的 role:"tool" 整条删除。
+    #[test]
+    fn dangling_tool_message_is_removed() {
+        let mut msgs = vec![
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"tool","tool_call_id":"call_x","content":"无主结果"}),
+            json!({"role":"user","content":"继续"}),
+        ];
+        let fixed = pair_tool_results(&mut msgs);
+        assert_eq!(fixed, 1);
+        assert_eq!(roles(&msgs), vec!["user", "user"], "悬空结果必须删除");
+    }
+
+    /// 对照组：并行批次配对完整时一个都不能动。
+    #[test]
+    fn well_formed_parallel_turn_stays_intact() {
+        let mut msgs = vec![
+            json!({"role":"user","content":"并行跑两个"}),
+            json!({"role":"assistant","content":null,"tool_calls":[
+                {"id":"call_a","type":"function","function":{"name":"ls","arguments":"{}"}},
+                {"id":"call_b","type":"function","function":{"name":"read","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"call_a","content":"ok"}),
+            json!({"role":"tool","tool_call_id":"call_b","content":"ok"}),
+        ];
+        let fixed = pair_tool_results(&mut msgs);
+        assert_eq!(fixed, 0, "配对完整的历史不许改");
+        assert_eq!(msgs.len(), 4);
+    }
+
+    /// 邻接整形：assistant 调用与工具结果之间的文本块挪到结果之后。
+    #[test]
+    fn interleaved_text_moves_behind_the_tool_run() {
+        let mut msgs = vec![
+            json!({"role":"user","content":"跑"}),
+            json!({"role":"assistant","content":"跑测试","tool_calls":[
+                {"id":"call_a","type":"function","function":{"name":"bash","arguments":"{}"}}
+            ]}),
+            json!({"role":"user","content":"[用户已中断]"}),
+            json!({"role":"tool","tool_call_id":"call_a","content":"all green"}),
+            json!({"role":"user","content":"继续"}),
+        ];
+        let fixed = pair_tool_results(&mut msgs);
+        assert_eq!(fixed, 1, "邻接挪动要计数");
+        assert_eq!(
+            roles(&msgs),
+            vec!["user", "assistant", "tool", "user", "user"],
+            "工具结果必须紧邻发起调用的 assistant：{msgs:?}"
+        );
+        assert_eq!(msgs[2]["content"], "all green");
+        assert_eq!(msgs[3]["content"], "[用户已中断]");
+        assert_eq!(msgs[4]["content"], "继续");
+    }
+
+    /// 扣帧守卫：整条回复都是回声 → 还原成 tool_calls，无正文帧，finish_reason 提升。
+    #[test]
+    fn guard_restores_full_echo_into_tool_calls() {
+        let tools = json!([{"type":"function","function":{"name":"get_weather","parameters":{}}}]);
+        let mut em = Emitter::new("m").with_tools(&tools).with_leak_guard(true);
+        let echo = "[assistant 请求调用工具]\n[{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"上海\\\"}\"}]";
+        // 分两片到达（模拟真流式分帧）
+        let mid = &echo[..echo.len() / 2];
+        assert!(em.absorb(&[Delta::Content(mid.to_string())]).is_empty(), "回声前缀必须扣住不发");
+        let tail = em.absorb(&[Delta::Content(echo[echo.len() / 2..].to_string())]);
+        assert!(tail.is_empty(), "数组没写完之前都要扣住");
+        let out = em.finish_frames(Some("stop".into()), &Value::Null);
+        assert!(out.contains("\"tool_calls\""), "必须还原成结构化调用：{out}");
+        assert!(out.contains("get_weather"));
+        assert!(
+            out.contains("\"finish_reason\":\"tool_calls\""),
+            "finish_reason 必须提升：{out}"
+        );
+        assert!(
+            !out.contains("\"content\""),
+            "回声正文不能透给客户端：{out}"
+        );
+        assert!(!out.contains("请求调用工具"));
+    }
+
+    /// 扣帧守卫：散文立刻放行（延迟至多一批），收尾不动。
+    #[test]
+    fn guard_releases_prose_immediately() {
+        let tools = json!([{"type":"function","function":{"name":"get_weather","parameters":{}}}]);
+        let mut em = Emitter::new("m").with_tools(&tools).with_leak_guard(true);
+        let out = em.absorb(&[Delta::Content("今天天气不错".into())]);
+        assert!(out.contains("\"content\":\"今天天气不错\""), "散文必须立刻放行：{out}");
+        assert!(!em.hold_pending(), "放行后扣帧区必须清空");
+        // 讨论标记但不是回声格式的，也要放行
+        let out = em.absorb(&[Delta::Content("[assistant 请求调用工具] 是什么？".into())]);
+        assert!(out.contains("是什么"), "讨论标记的散文必须放行：{out}");
+    }
+
+    /// 防双发：上游给了结构化调用时，扣住的回声正文必须丢弃、不合成第二组。
+    #[test]
+    fn guard_never_synthesizes_a_second_call_set() {
+        let tools = json!([{"type":"function","function":{"name":"get_weather","parameters":{}}}]);
+        let mut em = Emitter::new("m").with_tools(&tools).with_leak_guard(true);
+        // 先扣住一段疑似回声（还没写完）
+        assert!(em
+            .absorb(&[Delta::Content("[assistant 请求调用工具]\n[{\"na".into())])
+            .is_empty());
+        // 上游又给了结构化调用
+        em.absorb(&[Delta::ToolCall(json!({
+            "index": 0, "id": "call_x", "type": "function",
+            "function": {"name": "get_weather", "arguments": "{}"}
+        }))]);
+        let out = em.finish_frames(Some("stop".into()), &Value::Null);
+        let count = out.matches("\"name\":\"get_weather\"").count();
+        assert_eq!(count, 1, "结构化调用与回声并存时只能有一组：{out}");
+        assert!(!out.contains("请求调用工具"), "回声正文不能透给客户端：{out}");
+    }
+
+    /// 整条回复被扣住时不算空流：还原失败也要把原文放行，不能误报错误帧。
+    #[test]
+    fn held_text_does_not_count_as_empty_stream() {
+        let tools = json!([{"type":"function","function":{"name":"pwsh","parameters":{}}}]);
+        let mut em = Emitter::new("m").with_tools(&tools).with_leak_guard(true);
+        em.absorb(&[Delta::Content("[assistant 请求调用工具]\n不是数组的散文".into())]);
+        // 「标记 + 非数组」在 absorb 阶段就会放行 ⇒ 不该扣到收尾。
+        // 真正扣到底的是「标记 + 截断数组」——收尾时原文放行（fail-open）。
+        let mut em = Emitter::new("m").with_tools(&tools).with_leak_guard(true);
+        assert!(em
+            .absorb(&[Delta::Content("[assistant 请求调用工具]\n[{\"name\":\"pwsh\",\"arg".into())])
+            .is_empty());
+        assert!(em.hold_pending(), "截断回声会一直扣到收尾");
+        let out = em.finish_frames(Some("stop".into()), &Value::Null);
+        assert!(out.contains("\"content\""), "还原失败的扣帧必须原文放行：{out}");
+        assert!(!out.contains("\"tool_calls\""), "还原失败绝不合成调用：{out}");
     }
 }

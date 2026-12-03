@@ -56,6 +56,7 @@ latest-*.json
 .agents/
 .codex/
 .grok/
+.trae/
 /AGENTS.md
 
 # 本地备份 / 缓存：`*.bak-<时间>` 是改文件前的手工备份，`__pycache__` 是 Python 缓存，

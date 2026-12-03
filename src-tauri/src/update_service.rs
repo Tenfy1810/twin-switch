@@ -701,7 +701,7 @@ mod tests {
     fn release_url_points_at_the_public_repo() {
         assert_eq!(
             release_url(),
-            "https://github.com/bean0283/twin-switch/releases/latest"
+            "https://github.com/Tenfy1810/twin-switch/releases/latest"
         );
     }
 }

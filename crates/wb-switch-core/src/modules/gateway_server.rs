@@ -1447,6 +1447,7 @@ async fn chat(
         trace.chars = prep.chars;
         trace.tools_chars = prep.tools_chars;
         trace.folded = prep.folded;
+        trace.paired = prep.paired;
     }
 
     // 候选顺序：pool 的紧迫度顺序（没在冷却的在前），并把 preview 选中的挪到队首，
@@ -2535,8 +2536,17 @@ fn arg_text(v: Option<&Value>) -> String {
 }
 
 /// 把一片工具调用并进累积表。按 `index` 对齐（OpenAI 标准），没有 index 时按 `id`，
-/// 都没有就新开一条 —— 宁可多一条，也不要把两次不同的调用合并成一次。
-pub(crate) fn absorb_tool_call(accs: &mut Vec<ToolCallAcc>, raw: &Value) {
+/// 都没有就续写最近槽位或新开一条 —— 宁可多一条，也不要把两次不同的调用合并成一次。
+///
+/// `last` 是**最近被写入的槽位下标**（跨帧持有，由调用方随累积表一起保存）：
+/// Trae 实测「首帧带 id/name，后续帧只给裸 `arguments`」（无 index 无 id），
+/// 这种帧必须续写上一个槽位，否则会被拆成一条有名字没参数、一条有参数没名字的残调用
+/// （老网关同款防御，见 buddy-switch-gateway `trae::sse::ToolCallAccumulator::slot_of`）。
+pub(crate) fn absorb_tool_call(
+    accs: &mut Vec<ToolCallAcc>,
+    last: &mut Option<usize>,
+    raw: &Value,
+) {
     let Some(obj) = raw.as_object() else { return };
     let index = obj.get("index").and_then(Value::as_u64);
     let id = obj
@@ -2577,10 +2587,29 @@ pub(crate) fn absorb_tool_call(accs: &mut Vec<ToolCallAcc>, raw: &Value) {
         pos = accs.iter().position(|a| !a.id.is_empty() && a.id == id);
     }
     let pos = match pos {
-        Some(p) => p,
+        Some(p) => {
+            *last = Some(p);
+            p
+        }
         None => {
-            accs.push(ToolCallAcc::default());
-            accs.len() - 1
+            // 无 index 也无 id 匹配：无标识帧续写最近槽位；有 id 的是**新**调用，
+            // 新开槽位。两种情况都要更新 `last`。
+            if index.is_none() && id.is_empty() {
+                match *last {
+                    Some(p) => p,
+                    None => {
+                        accs.push(ToolCallAcc::default());
+                        let p = accs.len() - 1;
+                        *last = Some(p);
+                        p
+                    }
+                }
+            } else {
+                accs.push(ToolCallAcc::default());
+                let p = accs.len() - 1;
+                *last = Some(p);
+                p
+            }
         }
     };
 
@@ -2661,6 +2690,7 @@ fn aggregate_sse(text: &str, model: &str) -> Result<Value, (StatusCode, String)>
     let mut id = String::from("chatcmpl-twinswitch");
     let mut usage = Value::Null;
     let mut accs: Vec<ToolCallAcc> = Vec::new();
+    let mut last_call: Option<usize> = None;
 
     for line in text.lines() {
         let line = line.trim();
@@ -2702,14 +2732,14 @@ fn aggregate_sse(text: &str, model: &str) -> Result<Value, (StatusCode, String)>
             // 工具调用分片（标准 OpenAI 上游就是这么发的）。
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for c in calls {
-                    absorb_tool_call(&mut accs, c);
+                    absorb_tool_call(&mut accs, &mut last_call, c);
                 }
             }
             // 少数上游用单体形态给：`delta.tool_call` / `delta.function_call`。
             for key in ["tool_call", "function_call"] {
                 if let Some(c) = delta.get(key) {
                     if c.is_object() {
-                        absorb_tool_call(&mut accs, c);
+                        absorb_tool_call(&mut accs, &mut last_call, c);
                     }
                 }
             }
@@ -2917,7 +2947,9 @@ async fn qoder_forward(
         })?;
     // Qoder 的私有协议没有 function calling 通道，模型会把调用**写在正文里**
     // （`<function_calls><invoke …>`）。原样透出等于给客户端一段话术，这里提成标准 tool_calls。
-    Ok(lift_qoder_tool_calls(out, &tools))
+    // XML 提升之外再试一次「泄漏回声还原」（`[assistant 请求调用工具]` + JSON 数组）：
+    // 实测 `qoder:` 作用域上游 0 个结构化 tool_call chunk，这条是救活 qoder 工具调用的主路。
+    Ok(lift_qoder_leaked_calls(lift_qoder_tool_calls(out, &tools), &tools))
 }
 
 /// `QUEUED|<秒>|<文案>` → `(秒, 文案)`。标记不一定在开头（外面可能包了 `上游报错：`）。
@@ -2983,7 +3015,14 @@ async fn open_qoder_stream(
         model,
         shown,
         messages,
-        tools.as_object().map(|_| tools),
+        // ⚠️⚠️ 这里**必须**按「非空数组」判断，不能用 `as_object()`：
+        // `tools` 是 OpenAI 形状的**数组**，`as_object()` 对数组恒为 `None` ⇒
+        // 流式请求从来没把工具定义发给上游（模板默认 `tools: []`）⇒ 模型看不到任何
+        // 工具，只能凭一句「我来搜索相关代码。」收场 —— 这就是「qoder 说一句就停」
+        // 的根因（2026-12-03 抓包实锤：live 请求体 24701 字节无 tools，直连同账号
+        // 同 key 同请求 64071 字节有 tools 且上游正常回 tool_calls）。
+        // 非流式路径（`chat_complete_ex`）有自己的空表检查，一直是好的。
+        send_tools_if_any(tools),
     )
     .await;
     let resp = match resp {
@@ -3007,6 +3046,19 @@ async fn open_qoder_stream(
             Some((wait, msg)) => OpenFail::Queued { secs: wait, msg },
             None => OpenFail::Fatal(e),
         }),
+    }
+}
+
+/// `tools` 是**非空数组**才下发（流式/非流式同一判据）。
+///
+/// ⚠️ 判据只认数组：OpenAI 的 `tools` 就是数组形状。之前流式路径误写成
+/// `tools.as_object()` —— 对数组恒为 `None`，工具定义整个丢掉（见
+/// `open_qoder_stream` 处的抓包记录）。空数组 / `null` / 非数组都不发，
+/// 让上游走模板默认的 `tools: []`。
+fn send_tools_if_any(tools: &Value) -> Option<&Value> {
+    match tools.as_array() {
+        Some(list) if !list.is_empty() => Some(tools),
+        _ => None,
     }
 }
 
@@ -3126,7 +3178,16 @@ async fn qoder_stream(
 
     Ok(Upstream::Sse(respond_with_queue(
         // 用原始 `model`（&str）而不是被闭包 move 走的 `model_owned`。
-        Emitter::new(model).with_tools(&tools_for_emitter),
+        // ⚠️ 泄漏回声守卫只在**声明了 tools**时开：没声明就没有「调用」这回事，
+        // 扣帧只会白白延迟正文（且模型此时不可能在调工具）。
+        Emitter::new(model)
+            .with_tools(&tools_for_emitter)
+            .with_leak_guard(
+                tools_for_emitter
+                    .as_array()
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false),
+            ),
         trace,
         open,
         budget,
@@ -3474,6 +3535,276 @@ fn lift_qoder_tool_calls(mut v: Value, tools: &Value) -> Value {
     }
     if let Some(ch) = v.pointer_mut("/choices/0").and_then(Value::as_object_mut) {
         ch.insert("finish_reason".into(), json!("tool_calls"));
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Qoder：泄漏回声还原（`[assistant 请求调用工具]` + JSON 数组 → 结构化 tool_calls）
+//
+// Qoder 上游是 agent 平台，模型想调工具时经常不给结构化 `tool_calls`，而是把平台
+// 内部协议文本**原样泄漏在正文里**（实测 `qoder:` 作用域 0 个结构化 tool_call chunk）。
+// 原样透出等于给客户端一坨话术，工具永远执行不了。移植自老仓库
+// `buddy-switch-core/src/modules/qoder/api.rs` 的 `parse_leaked_tool_calls` 一族。
+// ---------------------------------------------------------------------------
+
+/// 平台内部协议的「工具调用回声」标记（官方形态与尖括号变体都要认）。
+pub const QODER_LEAK_MARKER: &str = "[assistant 请求调用工具]";
+pub const QODER_LEAK_MARKER_ALT: &str = "<assistant 请求调用工具>";
+
+/// 扣帧上限：正文扣到这个字节数还没定型就强制放行（fail-open，防病态输入把正文扣死）。
+pub const LEAK_HOLD_CAP: usize = 64 * 1024;
+
+fn strip_leak_marker(text: &str) -> Option<&str> {
+    text.strip_prefix(QODER_LEAK_MARKER)
+        .or_else(|| text.strip_prefix(QODER_LEAK_MARKER_ALT))
+}
+
+/// 文本是否以**任一**回声标记开头（含只写了一半的前缀）。
+fn starts_with_leak_marker(text: &str) -> bool {
+    [QODER_LEAK_MARKER, QODER_LEAK_MARKER_ALT]
+        .iter()
+        .any(|marker| marker.starts_with(text) || text.starts_with(marker))
+}
+
+/// 本次请求声明了哪些工具（`tools` 数组非空 ⇒ `Some`；没声明 ⇒ `None`）。
+///
+/// 还原时按声明集合校验工具名：未声明的名字**不认**（宁可不还原）——
+/// 否则模型复述未声明工具时我们会合成一个客户端执行不了的调用。
+pub fn allowed_tool_names(tools: &Value) -> Option<std::collections::HashSet<String>> {
+    let list = tools.as_array()?;
+    if list.is_empty() {
+        return None;
+    }
+    let names: std::collections::HashSet<String> = list
+        .iter()
+        .filter_map(|t| {
+            t.get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|n| !n.trim().is_empty())
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// 把回声数组的每一项转成结构化调用（严格校验；任一项不合格 ⇒ `None`）。
+fn calls_from_leak_array(
+    items: &[Value],
+    allowed_names: Option<&std::collections::HashSet<String>>,
+) -> Option<Vec<Value>> {
+    let mut calls = Vec::new();
+    for item in items {
+        let object = item.as_object()?;
+        let name = object.get("name").and_then(Value::as_str)?;
+        if name.trim().is_empty() {
+            return None;
+        }
+        let arguments = match object.get("arguments") {
+            Some(Value::String(text)) => text.clone(),
+            Some(other @ (Value::Object(_) | Value::Array(_))) => {
+                serde_json::to_string(other).unwrap_or_default()
+            }
+            _ => return None,
+        };
+        if !arguments.trim().is_empty() && serde_json::from_str::<Value>(&arguments).is_err() {
+            return None;
+        }
+        if let Some(allowed) = allowed_names {
+            if !allowed.contains(name.trim()) {
+                return None;
+            }
+        }
+        calls.push(json!({
+            "id": format!("call_{}", uuid::Uuid::new_v4().simple()),
+            "type": "function",
+            "function": { "name": name.trim(), "arguments": arguments },
+        }));
+    }
+    Some(calls)
+}
+
+/// 把模型复述的「marker + JSON 数组」还原成结构化 `tool_calls`。
+///
+/// **严格守卫**（避免把「讨论该标记的普通回复」误判成工具调用）：
+/// 整段 trim 后必须恰好是 marker + JSON 数组（可带 ``` 围栏）；数组非空；
+/// 每项 name 非空、arguments 为合法 JSON；声明了工具时全部命中声明集合。
+///
+/// 返回 `(tool_calls, clean_text)`；识别成功时 `clean_text` 为空串。
+pub fn parse_leaked_tool_calls(
+    text: &str,
+    allowed_names: Option<&std::collections::HashSet<String>>,
+) -> (Option<Vec<Value>>, String) {
+    let mut t = text.trim().to_string();
+    if t.starts_with("```") && t.ends_with("```") && t.len() > 6 {
+        let mut inner = t[3..t.len() - 3].to_string();
+        if inner.len() >= 4 && inner.is_char_boundary(4) && inner[..4].eq_ignore_ascii_case("json")
+        {
+            inner = inner[4..].to_string();
+        }
+        t = inner.trim().to_string();
+    }
+    let Some(rest) = strip_leak_marker(&t) else {
+        return (None, text.to_string());
+    };
+    let rest = rest.trim();
+    if !(rest.starts_with('[') && rest.ends_with(']')) {
+        return (None, text.to_string());
+    }
+    let Ok(array) = serde_json::from_str::<Value>(rest) else {
+        return (None, text.to_string());
+    };
+    let Some(items) = array.as_array().filter(|items| !items.is_empty()) else {
+        return (None, text.to_string());
+    };
+    match calls_from_leak_array(items, allowed_names) {
+        Some(calls) => (Some(calls), String::new()),
+        None => (None, text.to_string()),
+    }
+}
+
+/// 严格整段识别**失败**时的收尾容错：`marker + JSON 数组 + 非正文尾巴`。
+///
+/// 典型形态（老仓库 issue #66 的真机样本）：模型把两种协议格式混着复述，
+/// 数组后面跟着一串标签闭残片。严格判据要求「整段恰好是数组」，整段还原失败
+/// ⇒ 正文原样透传 ⇒ 用户看到一坨标记，工具一次都没执行。
+///
+/// 判据（只放窄一点点，避免误伤散文）：
+/// - 必须以 [`QODER_LEAK_MARKER`] 开头；
+/// - 数组之后**只允许**以 `<`（标签残片）或 ``` 开头 —— 也就是「不是人话」；
+/// - 数组本身仍走 [`calls_from_leak_array`] 的严格校验（含声明集合）。
+pub fn parse_leaked_tool_calls_with_trailing(
+    text: &str,
+    allowed_names: Option<&std::collections::HashSet<String>>,
+) -> (Option<Vec<Value>>, String) {
+    let t = text.trim();
+    let Some(after_marker) = strip_leak_marker(t) else {
+        return (None, text.to_string());
+    };
+    let Some(bracket) = after_marker.find('[') else {
+        return (None, text.to_string());
+    };
+    let body = &after_marker[bracket..];
+    // 只从尾部往前试（数组一定在尾巴之前结束），最多试 64 个候选，避免病态输入打满 CPU。
+    let mut attempts = 0;
+    for (position, ch) in body.char_indices().rev() {
+        if ch != ']' {
+            continue;
+        }
+        attempts += 1;
+        if attempts > 64 {
+            break;
+        }
+        let candidate = &body[..=position];
+        let Ok(array) = serde_json::from_str::<Value>(candidate) else {
+            continue;
+        };
+        let Some(items) = array.as_array().filter(|items| !items.is_empty()) else {
+            continue;
+        };
+        let Some(calls) = calls_from_leak_array(items, allowed_names) else {
+            continue;
+        };
+        let tail = body[position + 1..].trim();
+        if !(tail.is_empty() || tail.starts_with('<') || tail.starts_with("```")) {
+            return (None, text.to_string());
+        }
+        return (Some(calls), String::new());
+    }
+    (None, text.to_string())
+}
+
+/// 流式扣帧分类器：累计正文还**可能**是回声吗？
+///
+/// 返回 `false` = 继续扣帧（正文还处在「标记前缀 / 围栏前缀 / 标记+数组」阶段，
+/// 仍可能长成完整回声）；`true` = 放行（显然不是回声，立刻当正文发出）。
+///
+/// 为什么单独抽一个：扣帧守卫要判断「这段缓冲还可能是回声吗」，而收尾裁决只关心
+/// 整段还原。两处若各写一套前缀规则，必然分裂成两种结论 —— 判据必须同源。
+pub fn leak_hold_release(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.is_empty() {
+        // 纯空白正文：放行（与守卫关闭时行为一致；后续 chunk 会重新起判）。
+        return true;
+    }
+    // 完整标记：看后面跟的是不是数组开头 —— 不是 ⇒ 放行
+    // （「[assistant 请求调用工具] 是什么？」是在讨论标记，不是回声）。
+    if let Some(rest) = strip_leak_marker(t) {
+        let rest = rest.trim_start();
+        return !(rest.is_empty() || rest.starts_with('['));
+    }
+    // 标记只写了一半（可能是任一标记的前缀）⇒ 继续扣。
+    if [QODER_LEAK_MARKER, QODER_LEAK_MARKER_ALT]
+        .iter()
+        .any(|marker| marker.starts_with(t))
+    {
+        return false;
+    }
+    if !t.starts_with('`') {
+        return true;
+    }
+    if t.len() < 3 {
+        // "`" / "``" 还没写完，可能是围栏开头。
+        return !(t == "`" || t == "``");
+    }
+    let Some(rest) = t.strip_prefix("```") else {
+        return true;
+    };
+    let after_fence = rest.trim_start();
+    let low = after_fence.to_ascii_lowercase();
+    let after = if low.starts_with("json") {
+        after_fence[4..].trim_start()
+    } else if starts_with_leak_marker(&low) {
+        // 无语言标记的 ``` 围栏
+        after_fence
+    } else if "json".starts_with(&low) {
+        // 语言标记还没打完（j / js / json）
+        return false;
+    } else {
+        return true;
+    };
+    !starts_with_leak_marker(after) && strip_leak_marker(after).is_none()
+}
+
+/// 非流式兜底：正文里的泄漏回声 → 结构化 `tool_calls`（与 [`lift_qoder_tool_calls`] 同层）。
+///
+/// 前置：本次请求**声明了 tools**、当前还没有结构化调用、正文非空。
+/// 成功时正文清空（`Null`）、`tool_calls` 写入、`finish_reason` `stop` → `tool_calls`。
+fn lift_qoder_leaked_calls(mut v: Value, tools: &Value) -> Value {
+    let already = v
+        .pointer("/choices/0/message/tool_calls")
+        .and_then(Value::as_array)
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if already {
+        return v;
+    }
+    let content = v
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if content.trim().is_empty() {
+        return v;
+    }
+    let allowed = allowed_tool_names(tools);
+    let allowed = allowed.as_ref();
+    let (mut calls, _cleaned) = parse_leaked_tool_calls(content, allowed);
+    if calls.is_none() {
+        let (tolerant, _) = parse_leaked_tool_calls_with_trailing(content, allowed);
+        calls = tolerant;
+    }
+    let Some(calls) = calls else { return v };
+    let mut calls = calls;
+    coerce_tool_call_args(&mut calls, tools);
+    if let Some(msg) = v.pointer_mut("/choices/0/message").and_then(Value::as_object_mut) {
+        msg.insert("content".into(), Value::Null);
+        msg.insert("tool_calls".into(), json!(calls));
+    }
+    if let Some(ch) = v.pointer_mut("/choices/0").and_then(Value::as_object_mut) {
+        if ch.get("finish_reason").and_then(Value::as_str) == Some("stop") {
+            ch.insert("finish_reason".into(), json!("tool_calls"));
+        }
     }
     v
 }
@@ -3853,6 +4184,7 @@ fn aggregate_trae_sse(text: &str, model: &str) -> Result<Value, (StatusCode, Str
     let mut usage = Value::Null;
     let mut error: Option<String> = None;
     let mut accs: Vec<ToolCallAcc> = Vec::new();
+    let mut last_call: Option<usize> = None;
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -3894,13 +4226,13 @@ fn aggregate_trae_sse(text: &str, model: &str) -> Result<Value, (StatusCode, Str
                 // 报 502（2026-10-24 实测 DeepSeek-V4-Flash）。
                 if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
                     for c in calls {
-                        absorb_tool_call(&mut accs, c);
+                        absorb_tool_call(&mut accs, &mut last_call, c);
                     }
                 }
                 for key in ["tool_call", "function_call"] {
                     if let Some(c) = v.get(key) {
                         if c.is_object() {
-                            absorb_tool_call(&mut accs, c);
+                            absorb_tool_call(&mut accs, &mut last_call, c);
                         }
                     }
                 }
@@ -4459,6 +4791,54 @@ mod tool_call_tests {
         assert_eq!(merge_arguments("", ""), "");
     }
 
+    /// Trae 实测：首帧带 id/name，后续帧只给裸 `arguments`（无 index 无 id）——
+    /// 必须续写最近槽位，不能拆成一条有名字没参数、一条有参数没名字的残调用
+    /// （老网关 `trae::sse::ToolCallAccumulator` 同款防御）。
+    #[test]
+    fn bare_argument_frames_continue_the_last_slot() {
+        let mut accs: Vec<ToolCallAcc> = Vec::new();
+        let mut last: Option<usize> = None;
+        absorb_tool_call(
+            &mut accs,
+            &mut last,
+            &json!({
+                "index": 0, "id": "call_a",
+                "function": {"name": "read_file", "arguments": "{\"path\":"}
+            }),
+        );
+        // 无 index 无 id：续写最近槽位，不新开
+        absorb_tool_call(&mut accs, &mut last, &json!({
+            "function": {"arguments": "\"x\"}"}
+        }));
+        assert_eq!(accs.len(), 1, "裸 arguments 帧不能新开槽位");
+        assert_eq!(accs[0].name, "read_file");
+        assert_eq!(accs[0].arguments, r#"{"path":"x"}"#);
+
+        // 有 id 无 index：是**新**调用，新开槽位，`last` 跟着走
+        absorb_tool_call(
+            &mut accs,
+            &mut last,
+            &json!({
+                "id": "call_b",
+                "function": {"name": "list_dir", "arguments": "{"}
+            }),
+        );
+        assert_eq!(accs.len(), 2);
+        // 再来一帧裸 arguments：续写 call_b（不是 call_a）
+        absorb_tool_call(&mut accs, &mut last, &json!({
+            "function": {"arguments": "\"path\":\"d\"}"}
+        }));
+        assert_eq!(accs.len(), 2, "裸 arguments 帧应续写 call_b");
+        assert_eq!(accs[1].arguments, r#"{"path":"d"}"#);
+        assert_eq!(accs[1].name, "list_dir");
+
+        let calls = finalize_tool_calls(&accs);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["function"]["name"], "read_file");
+        assert_eq!(calls[1]["function"]["name"], "list_dir");
+        assert_eq!(calls[1]["id"], "call_b");
+    }
+
     /// 2026-10-24 用户实测：Trae + DeepSeek 带 tools 时**正文为空、只有 tool_calls**，
     /// 以前被当成「上游给了个空回答」直接 502。
     #[test]
@@ -4709,5 +5089,182 @@ mod trae_model_name_tests {
             trae_model_config("doubao-seed-2.1-turbo").1,
             "Doubao-Seed-2.1-Turbo__dev"
         );
+    }
+}
+
+#[cfg(test)]
+mod leak_echo_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn allowed(names: &[&str]) -> Option<HashSet<String>> {
+        Some(names.iter().map(|n| n.to_string()).collect())
+    }
+
+    /// 基本形态：标记 + JSON 数组 → 结构化调用，正文清空。
+    #[test]
+    fn strict_parse_restores_basic_echo() {
+        let text = "[assistant 请求调用工具]\n[{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"上海\\\"}\"}]";
+        let (calls, cleaned) = parse_leaked_tool_calls(&text, allowed(&["get_weather"]).as_ref());
+        let calls = calls.expect("基本回声必须能还原");
+        assert!(cleaned.is_empty(), "识别成功时正文必须清空");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["function"]["name"], "get_weather");
+        assert!(calls[0]["id"].as_str().unwrap().starts_with("call_"));
+        // arguments 必须保持 JSON 字符串形态
+        let args: Value =
+            serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args["city"], "上海");
+    }
+
+    /// ```json 围栏与尖括号变体标记都要认。
+    #[test]
+    fn fenced_and_alt_marker_are_recognized() {
+        let fenced = "```json\n[assistant 请求调用工具]\n[{\"name\":\"pwsh\",\"arguments\":\"{}\"}]\n```";
+        let (calls, _) = parse_leaked_tool_calls(fenced, allowed(&["pwsh"]).as_ref());
+        assert!(calls.is_some(), "```json 围栏形态必须能还原：{fenced}");
+
+        let alt = "<assistant 请求调用工具>\n[{\"name\":\"pwsh\",\"arguments\":\"{}\"}]";
+        let (calls, _) = parse_leaked_tool_calls(alt, allowed(&["pwsh"]).as_ref());
+        assert!(calls.is_some(), "尖括号变体标记必须能还原：{alt}");
+    }
+
+    /// 未声明的工具名不认（宁可不还原）；arguments 非法 JSON 也不认。
+    #[test]
+    fn undeclared_name_or_bad_arguments_reject_whole_array() {
+        let base = "[assistant 请求调用工具]\n[{\"name\":\"NAME\",\"arguments\":ARGS}]";
+
+        let text = base.replace("NAME", "not_declared").replace("ARGS", "\"{}\"");
+        let (calls, cleaned) = parse_leaked_tool_calls(&text, allowed(&["pwsh"]).as_ref());
+        assert!(calls.is_none(), "未声明工具名必须整段拒绝");
+        assert_eq!(cleaned, text, "拒绝时原文必须原样返回");
+
+        let text = base.replace("NAME", "pwsh").replace("ARGS", "\"{broken\"");
+        let (calls, _) = parse_leaked_tool_calls(&text, allowed(&["pwsh"]).as_ref());
+        assert!(calls.is_none(), "arguments 非法 JSON 必须整段拒绝");
+
+        // 没声明集合时（allowed = None）不校验名字，直接还原
+        let text = base.replace("NAME", "anything").replace("ARGS", "\"{}\"");
+        let (calls, _) = parse_leaked_tool_calls(&text, None);
+        assert!(calls.is_some());
+    }
+
+    /// 讨论标记的普通回复绝不能被误判成工具调用。
+    #[test]
+    fn prose_about_the_marker_is_left_alone() {
+        for text in [
+            "[assistant 请求调用工具] 是什么意思？",
+            "下面说说为什么 [assistant 请求调用工具] 这个标记会出现",
+            "[assistant 请求调用工具]\n下面说说为什么",
+            "[assistant 请求调用工具]\n[{\"name\":\"pwsh\",\"arguments\":\"{\\\"p", // 截断
+        ] {
+            let (calls, cleaned) = parse_leaked_tool_calls(text, allowed(&["pwsh"]).as_ref());
+            assert!(calls.is_none(), "「{text}」不能被还原成调用");
+            assert_eq!(cleaned, text);
+        }
+    }
+
+    /// 收尾容错：数组后面跟 `<` 标签残片（老仓库 issue #66 的真机形态）。
+    #[test]
+    fn trailing_tag_fragments_are_tolerated() {
+        let text = "[assistant 请求调用工具]\n[{\"name\":\"pwsh\",\"arguments\":\"{}\"}]\n</dsml_turn>";
+        let (calls, cleaned) =
+            parse_leaked_tool_calls_with_trailing(text, allowed(&["pwsh"]).as_ref());
+        let calls = calls.expect("数组后跟标签残片必须能还原");
+        assert!(cleaned.is_empty());
+        assert_eq!(calls[0]["function"]["name"], "pwsh");
+    }
+
+    /// 扣帧分类器：可能是回声的都扣住，散文立刻放行。
+    #[test]
+    fn hold_release_classifies_prefix_and_prose() {
+        // 扣：部分标记 / 完整标记 / 标记+数组 / 围栏各阶段
+        for text in [
+            "[",
+            "[assistant 请求调用",
+            "[assistant 请求调用工具]",
+            "<assistant 请求调用工具>\n[{\"name\":\"p\"",
+            "```",
+            "```json",
+            "```json\n[assistant 请求调用工具]\n[",
+            "```\n[assistant 请求调用工具]\n[{\"name\"",
+        ] {
+            assert!(!leak_hold_release(text), "「{text}」还可能是回声，必须继续扣帧");
+        }
+        // 放：散文（含讨论标记本身但没按回声格式写的）
+        for text in [
+            "你好",
+            "[assistant 请求调用工具] 是什么？",
+            "```python\nprint(1)",
+            "[assistant 请求调用工具]\n不是数组",
+            "   ",
+        ] {
+            assert!(leak_hold_release(text), "「{text}」不是回声，必须放行");
+        }
+    }
+
+    /// 流式路径的 tools 下发判据：非空数组才发（`as_object()` 对数组恒为 None 的回归）。
+    #[test]
+    fn send_tools_only_for_non_empty_arrays() {
+        let tools = json!([{ "type": "function", "function": { "name": "x", "parameters": {} } }]);
+        assert!(send_tools_if_any(&tools).is_some(), "非空数组必须下发");
+        assert!(send_tools_if_any(&json!([])).is_none(), "空数组不下发");
+        assert!(send_tools_if_any(&Value::Null).is_none(), "null 不下发");
+        assert!(
+            send_tools_if_any(&json!({ "type": "function" })).is_none(),
+            "非数组形状不下发（与 chat_complete_ex 的空表检查同口径）"
+        );
+    }
+
+    /// 非流式兜底：无结构化调用 + 正文是回声 → tool_calls + finish_reason 提升。
+    #[test]
+    fn lift_leaked_calls_rewrites_the_completion() {
+        let tools = json!([
+            {"type":"function","function":{"name":"get_weather","parameters":{}}}
+        ]);
+        let v = json!({
+            "choices": [{
+                "message": {
+                    "content": "[assistant 请求调用工具]\n[{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"上海\\\"}\"}]"
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let out = lift_qoder_leaked_calls(v, &tools);
+        let msg = &out["choices"][0]["message"];
+        assert!(msg["content"].is_null(), "还原后正文必须清空：{msg}");
+        assert_eq!(msg["tool_calls"][0]["function"]["name"], "get_weather");
+        assert_eq!(out["choices"][0]["finish_reason"], "tool_calls");
+    }
+
+    /// 已有结构化调用时绝不能再合成第二组（防双发）；普通散文不动。
+    #[test]
+    fn lift_never_double_synthesizes_and_ignores_prose() {
+        let tools = json!([
+            {"type":"function","function":{"name":"get_weather","parameters":{}}}
+        ]);
+        // 已有结构化 tool_calls：正文里的回声保持原样（由其它清理层处理）
+        let v = json!({
+            "choices": [{
+                "message": {
+                    "content": "[assistant 请求调用工具]\n[{\"name\":\"get_weather\",\"arguments\":\"{}\"}]",
+                    "tool_calls": [{"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"{}"}}]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        });
+        let out = lift_qoder_leaked_calls(v, &tools);
+        assert_eq!(
+            out["choices"][0]["message"]["tool_calls"].as_array().unwrap().len(),
+            1,
+            "已有结构化调用时不许合成第二组"
+        );
+        // 普通散文：完全不动
+        let v = json!({
+            "choices": [{"message": {"content": "今天天气不错"}, "finish_reason": "stop"}]
+        });
+        let out = lift_qoder_leaked_calls(v, &tools);
+        assert_eq!(out["choices"][0]["message"]["content"], "今天天气不错");
+        assert!(out["choices"][0]["message"].get("tool_calls").is_none());
     }
 }

@@ -32,7 +32,7 @@ TwinSwitch 是一个 Windows 桌面管理台（Tauri 2 + React + Rust），把 *
 
 ### 1. 安装
 
-从 [Releases](https://github.com/bean0283/twin-switch/releases) 下载 `_x64-setup.exe`（NSIS 版，推荐）或 MSI 版，双击安装。
+从 [Releases](https://github.com/Tenfy1810/twin-switch/releases) 下载 `_x64-setup.exe`（NSIS 版，推荐）或 MSI 版，双击安装。
 
 > 关闭窗口不会退出，程序缩到右下角托盘；托盘菜单可「显示主窗口」或「退出」。
 

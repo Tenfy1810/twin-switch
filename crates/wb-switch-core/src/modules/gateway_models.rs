@@ -400,7 +400,7 @@ pub fn models_file() -> PathBuf {
 ///
 /// 读取顺序固定为：本地文件 → 后台拉这个地址覆盖 `defaults` → 拉不到就用本地。
 pub const MODELS_REMOTE_URL: &str =
-    "https://raw.githubusercontent.com/bean0283/twin-switch/main/models.json";
+    "https://raw.githubusercontent.com/Tenfy1810/twin-switch/main/models.json";
 
 /// 同内容的备用源（**逐个试**，第一个成功的算数）。
 ///
@@ -414,7 +414,7 @@ pub const MODELS_REMOTE_MIRRORS: [&str; 2] = [
     // 主源：GitHub 原始文件（国外 / 有代理时最快）
     MODELS_REMOTE_URL,
     // 镜像：jsDelivr CDN（国内可达，内容与仓库同分支同步，有几分钟缓存）
-    "https://cdn.jsdelivr.net/gh/bean0283/twin-switch@main/models.json",
+    "https://cdn.jsdelivr.net/gh/Tenfy1810/twin-switch@main/models.json",
 ];
 
 /// `models.json` 的结构版本。
@@ -1464,7 +1464,7 @@ mod tests {
     fn mirrors_all_point_to_the_same_file() {
         for u in MODELS_REMOTE_MIRRORS {
             assert!(
-                u.contains("bean0283/twin-switch") && u.ends_with("models.json"),
+                u.contains("Tenfy1810/twin-switch") && u.ends_with("models.json"),
                 "镜像源必须指向同一份清单：{u}"
             );
             assert!(u.starts_with("https://"), "只允许 https：{u}");
