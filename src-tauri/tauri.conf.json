@@ -47,7 +47,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZDREVCNDI3NTVFMTAwODEKUldTQkFPRlZKN1RlYkRVbTRjRm5pNDc3QzY0WTJDSHFqOVE5ZVZxSnA4Ukt2WWU5clRmY01lVkYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI4NUZCMzNDMDRGN0JFQTMKUldTanZ2Y0VQTE5mdUY2a2M4bkN4bCtyOE0wWmJLbEhzbzhhMW5PSVRiaXlVMHR5M2dhNTR6SXQK",
       "endpoints": [
         "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest.json"
       ]
