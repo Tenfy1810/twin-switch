@@ -223,15 +223,24 @@ pub fn set_upstream(id: u64, key: &str, label: &str) {
     }
 }
 
-/// 上游的显示串：收尾时明确传入的 label 优先，其次条目里存的显示名，
-/// 最后回退池 key —— 界面上不许出现空上游，但**不许编造**没有的显示名。
+/// 上游的显示串：显示名前带上产品（`qoder / trae / wb`），让人一眼分清同名账号
+/// 挂在哪个产品下（2026-12-04 用户要求）。产品取自池 key 前缀 —— key 本身就是
+/// 事实来源，不用再传一个参数。没有显示名就回退池 key（它自带 `qoder:` 前缀）。
+/// 收尾时明确传入的 label 优先，其次条目里存的显示名，最后回退池 key。
 fn upstream_display(hit_label: &str, entry_label: &str, entry_key: &str) -> String {
-    if !hit_label.is_empty() {
-        hit_label.to_string()
+    let label = if !hit_label.is_empty() {
+        hit_label
     } else if !entry_label.is_empty() {
-        entry_label.to_string()
+        entry_label
     } else {
-        entry_key.to_string()
+        return entry_key.to_string();
+    };
+    let product = entry_key.split(':').next().unwrap_or("");
+    let product = if product == "workbuddy" { "wb" } else { product };
+    if product.is_empty() {
+        label.to_string()
+    } else {
+        format!("{product} · {label}")
     }
 }
 
@@ -496,8 +505,9 @@ pub fn snapshot(window_secs: u64) -> Value {
             json!({
                 "model": a.model,
                 "scope": a.scope,
-                // 显示名优先，没有显示名回退池 key；两个都空（还没选到号）就给空串
-                "upstream": if a.upstream_label.is_empty() { a.upstream.clone() } else { a.upstream_label.clone() },
+                // 上游显示串（产品 · 显示名，没有显示名回退池 key），统一走
+                // `upstream_display`，与「最近请求」表保持同一口径
+                "upstream": upstream_display("", &a.upstream_label, &a.upstream),
                 "key": a.key_id.as_deref().and_then(|k| names.get(k).cloned()).unwrap_or_default(),
                 "elapsedMs": elapsed,
                 "ttftMs": ttft,
@@ -993,9 +1003,19 @@ mod tests {
     #[test]
     fn recent_keeps_finished_row_with_upstream() {
         let _g = tlock();
-        let id = start("m-recent-1", "trae-cn", None);
-        set_upstream(id, "trae:acc9", "Trae 九号");
-        finish(id, true, Some(7), Some(3), Some(120), false, "Trae 九号", 900, "");
+        let id = start("m-recent-1", "workbuddy-cn", None);
+        set_upstream(id, "workbuddy:acc9", "九号");
+        finish(
+            id,
+            true,
+            Some(7),
+            Some(3),
+            Some(120),
+            false,
+            "九号",
+            900,
+            "",
+        );
 
         let snap = snapshot(60);
         let arr = snap["recent"].as_array().unwrap();
@@ -1003,7 +1023,8 @@ mod tests {
             .iter()
             .find(|v| v["model"] == json!("m-recent-1"))
             .expect("最近表里应当有这条");
-        assert_eq!(row["upstream"], json!("Trae 九号"));
+        // 显示名前带产品前缀（workbuddy 缩写成 wb），同名账号也能分清挂在哪个产品下
+        assert_eq!(row["upstream"], json!("wb · 九号"));
         assert_eq!(row["ok"], json!(true));
         assert_eq!(row["aborted"], json!(false));
         assert_eq!(row["promptTokens"], json!(7));

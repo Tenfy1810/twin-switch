@@ -1231,6 +1231,9 @@ pub fn resolve_scopes(model: &str) -> Result<(String, Vec<String>), String> {
         .find(|(_, code, _)| code == model)
         .map(|(_, _, public)| public.clone())
         .unwrap_or_else(|| model.to_string());
+    // ①② 已经精确命中 ⇒ 规范名就此定死，③ 只补作用域、不许改写
+    //（否则别家的代号写法会把客户端原样名盖掉，指标和日志就口径不一了）。
+    let mut canonical_locked = !scopes.is_empty();
 
     // ② 公开名精确匹配（Qoder 客户端里那个名字）
     if scopes.is_empty() {
@@ -1241,21 +1244,29 @@ pub fn resolve_scopes(model: &str) -> Result<(String, Vec<String>), String> {
             .collect();
         if !scopes.is_empty() {
             canonical = model.to_string();
+            canonical_locked = true;
         }
     }
 
-    // ③ 精确匹配不到时，按归一化指纹再找一次（大小写 / 连字符差异是常见输入误差）。
-    //    找到就用**清单里的规范名**，避免把 `DeepSeek-V4-Flash` 原样转给只认小写的上游。
-    if scopes.is_empty() {
-        let want = normalize_model_key(model);
-        for (scope, code, public) in &rows {
-            if normalize_model_key(code) == want || normalize_model_key(public) == want {
-                if !scopes.contains(scope) {
-                    scopes.push(scope.clone());
-                }
-                if canonical == model {
-                    canonical = public.clone();
-                }
+    // ③ 归一化指纹补集：**始终追加**，不只在前两步全空时才跑。
+    //
+    //    为什么必须这样：公开名只在 Qoder 作用域上套显示名（`gateway_models::public_from`
+    //    对其它产品一律返回代号本身），WorkBuddy / Trae 的公开名永远是
+    //    `glm-5.3-flash` 这种代号形状。客户端照 Qoder 的叫法发大写 `GLM-5.3-Flash`
+    //    时，② 精确命中 qoder 一家就收工 —— WB 明明有同款（标签一模一样）却永远
+    //    进不了候选，「积分最早过期先用」的紧迫度排序对它根本没机会生效
+    //    （2026-12-04 实测：WB 积分明早 08:00 作废，请求却全打在月底才过期的 qoder 号上）。
+    //    所以精确命中后仍要按指纹把别家的同款补进候选；前缀锁单作用域时 rows
+    //    已经先过滤过，不会越界。
+    let want = normalize_model_key(model);
+    for (scope, code, public) in &rows {
+        if normalize_model_key(code) == want || normalize_model_key(public) == want {
+            if !scopes.contains(scope) {
+                scopes.push(scope.clone());
+            }
+            if !canonical_locked {
+                canonical = public.clone();
+                canonical_locked = true;
             }
         }
     }
@@ -1651,6 +1662,30 @@ mod tests {
         let (model, scopes) = resolve_scopes("trae-cn:glm-5").unwrap();
         assert_eq!(model, "glm-5");
         assert_eq!(scopes, vec!["trae-cn".to_string()]);
+    }
+
+    /// 同一款模型必须跨产品进候选：客户端照 Qoder 的叫法发 `GLM-5.3-Flash`，
+    /// WB 目录里的 `glm-5.3-flash` 公开名被 `public_from` 钉成代号形状，精确匹配
+    /// 够不着它 —— 只能靠指纹补集（2026-12-04：WB 积分明早作废却永远排不上）。
+    /// WB 目录没有同款时跳过（测试不编造目录里不存在的需求）。
+    #[test]
+    fn public_name_resolves_across_products() {
+        let want = normalize_model_key("GLM-5.3-Flash");
+        let wb_has = crate::modules::gateway_models::catalog_rows(Some("wb-cn"))
+            .iter()
+            .any(|(_, code, public)| {
+                normalize_model_key(code) == want || normalize_model_key(public) == want
+            });
+        if !wb_has {
+            return;
+        }
+        let (canonical, scopes) = resolve_scopes("GLM-5.3-Flash").unwrap();
+        assert!(
+            scopes.contains(&"wb-cn".to_string()),
+            "WB 有同款模型却不在候选里（跨产品指纹补集失效）",
+        );
+        // 规范名保持客户端原样（精确命中的名字不许被别家的写法盖掉）。
+        assert_eq!(canonical, "GLM-5.3-Flash");
     }
 
     #[test]
