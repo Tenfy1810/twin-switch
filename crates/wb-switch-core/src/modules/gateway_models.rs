@@ -396,11 +396,13 @@ pub fn models_file() -> PathBuf {
     store_dir().join("models.json")
 }
 
-/// 模型清单文件的**权威上游**（用户自己维护、推到 GitHub 的那份）。
+/// 模型清单文件的**权威上游**（用户自己维护、推到仓库的那份）。
 ///
 /// 读取顺序固定为：本地文件 → 后台拉这个地址覆盖 `defaults` → 拉不到就用本地。
+/// 仓库迁移到 Gitee 后主源改用 Gitee 的 raw 直链（已实测匿名 200 可达，
+/// 且国内直连比 raw.githubusercontent.com 稳定得多）。
 pub const MODELS_REMOTE_URL: &str =
-    "https://raw.githubusercontent.com/Tenfy1810/twin-switch/main/models.json";
+    "https://raw.giteeusercontent.com/jianghuzhen/twin-switch/raw/main/models.json";
 
 /// 同内容的备用源（**逐个试**，第一个成功的算数）。
 ///
@@ -411,9 +413,9 @@ pub const MODELS_REMOTE_URL: &str =
 ///
 /// jsDelivr 是 GitHub 仓库的公开 CDN，同样按分支取文件，不需要 token。
 pub const MODELS_REMOTE_MIRRORS: [&str; 2] = [
-    // 主源：GitHub 原始文件（国外 / 有代理时最快）
+    // 主源：Gitee raw 直链（国内直连最快）
     MODELS_REMOTE_URL,
-    // 镜像：jsDelivr CDN（国内可达，内容与仓库同分支同步，有几分钟缓存）
+    // 镜像：GitHub raw + jsDelivr CDN（内容与仓库同分支同步，有几分钟缓存）
     "https://cdn.jsdelivr.net/gh/Tenfy1810/twin-switch@main/models.json",
 ];
 
@@ -1464,7 +1466,7 @@ mod tests {
     fn mirrors_all_point_to_the_same_file() {
         for u in MODELS_REMOTE_MIRRORS {
             assert!(
-                u.contains("Tenfy1810/twin-switch") && u.ends_with("models.json"),
+                u.contains("twin-switch") && u.ends_with("models.json"),
                 "镜像源必须指向同一份清单：{u}"
             );
             assert!(u.starts_with("https://"), "只允许 https：{u}");

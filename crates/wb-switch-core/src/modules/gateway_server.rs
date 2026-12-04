@@ -1438,6 +1438,14 @@ async fn chat(
     trace.conv = conv.chars().take(8).collect();
     // 这次请求记到哪把 Key 头上（额度在 `Trace::finish` 里统一记账）。
     trace.key_id = Some(key.id.clone());
+    // 下游画像：会话标题 + 客户端模式（从原始请求体提取，进「正在跑 / 最近请求」
+    // 表与 jsonl；与上游路由无关，纯粹让用户看得清「哪个客户端的哪段对话在跑」）。
+    // 用原始 `req` 而不是 `upstream_req`：后者已经过整形，标题会带上折叠痕迹。
+    {
+        let title = crate::modules::gateway_stream::conversation_title(&req);
+        let mode = crate::modules::gateway_stream::conversation_mode(&req);
+        trace.set_downstream(&title, &mode);
+    }
     // 前缀稳定 + 历史折叠：确定性规则，同样的历史每轮折出同样的字节，
     // 这样上游的前缀缓存才有机会命中（见 `gateway_stream::prepare`）。
     if let Some(obj) = upstream_req.as_object_mut() {

@@ -82,11 +82,18 @@ pub struct Trace {
     /// 由 `chat()` 在校验 Key 之后填。换号重试时 clone 出去的每份都带着它 ——
     /// 但只有最终落盘的那份会 `finish()`，所以用量只记一次，不会因为换号重复计。
     pub key_id: Option<String>,
+    /// 会话标题（首条 user 前 60 字，给人看；`chat()` 在入口提取）。
+    pub title: String,
+    /// 客户端模式特征（`trae-agent` / `chat` 等，`chat()` 在入口推断）。
+    pub mode: String,
     /// 实时监控里的活跃条目 id（0 = 没登记）。
     ///
     /// 在 [`Trace::new`] 里登记（那时还不知道 scope / 账号，key 也没定），
     /// scope / key 由 [`Trace::hit`] 补上，最后由 [`Trace::finish`] 收尾。
     /// **换号重试不重复登记**：克隆共享同一个 id，一条用户请求只算一个活跃。
+    ///
+    /// `title` / `mode` 此刻还不知道（请求体还没解析），先空着，由 `chat()`
+    /// 在解析后用 [`Trace::set_downstream`] 补上。
     pub live_id: u64,
     /// 已经写过盘，避免同一份记录落两行。
     ///
@@ -104,7 +111,7 @@ impl Trace {
         // 每个克隆的 `live_id` 都是 0 ⇒ **每个克隆都新登记一条**，而只有最后成功的
         // 那条会 `finish`。于是「正在跑」只增不减（用户 2026-11-04：手动停了任务，
         // 面板还显示在跑）。现在按 Trace 实例登记，克隆自带同一个 id，天然只算一条。
-        let live_id = crate::modules::gateway_live::start(model, "", None);
+        let live_id = crate::modules::gateway_live::start(model, "", None, "", "");
         Self {
             model: model.to_string(),
             scope: String::new(),
@@ -128,6 +135,8 @@ impl Trace {
             conv: String::new(),
             cached_tokens: None,
             key_id: None,
+            title: String::new(),
+            mode: String::new(),
             live_id,
             logged: false,
         }
@@ -146,6 +155,13 @@ impl Trace {
         crate::modules::gateway_live::set_scope(self.live_id, scope);
         crate::modules::gateway_live::set_key(self.live_id, self.key_id.as_deref());
         crate::modules::gateway_live::set_upstream(self.live_id, account, label);
+    }
+
+    /// 补会话标题与客户端模式（请求体解析后调用；下游画像，与上游路由无关）。
+    pub fn set_downstream(&mut self, title: &str, mode: &str) {
+        self.title = title.to_string();
+        self.mode = mode.to_string();
+        crate::modules::gateway_live::set_downstream(self.live_id, title, mode);
     }
 
     pub fn note_failover(&mut self) {
@@ -232,6 +248,9 @@ impl Trace {
             "scope": self.scope,
             "account": self.account,
             "key_id": self.key_id,
+            // 下游画像：会话标题（首条 user 前 60 字）+ 客户端模式。空串输出 null。
+            "title": if self.title.is_empty() { Value::Null } else { json!(self.title) },
+            "mode": if self.mode.is_empty() { Value::Null } else { json!(self.mode) },
             "stream": self.stream,
             "ok": ok,
             "status": status,

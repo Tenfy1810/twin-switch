@@ -49,6 +49,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI4NUZCMzNDMDRGN0JFQTMKUldTanZ2Y0VQTE5mdUY2a2M4bkN4bCtyOE0wWmJLbEhzbzhhMW5PSVRiaXlVMHR5M2dhNTR6SXQK",
       "endpoints": [
+        "https://gitee.com/jianghuzhen/twin-switch/raw/main/latest.json",
         "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest.json"
       ]
     }

@@ -468,6 +468,60 @@ fn first_text(arr: &[Value], role: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 会话标题：首条 user 的前 60 字（人可读，进「最近请求」表与 jsonl）。
+///
+/// 用**原文**而不是 `stable_text` 抹平版——标题是给人看的，保留数字才有辨识度
+/// （「第 12 轮」比「第 轮」有用）。折叠空白 + 截断，一条消息再长也不超过一行。
+pub fn conversation_title(req: &Value) -> String {
+    let arr = req.get("messages").and_then(Value::as_array);
+    let raw = arr.map(|a| first_text(a, "user")).unwrap_or_default();
+    let mut out = String::with_capacity(80);
+    let mut pending_space = false;
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() {
+            pending_space = out.len() > 0 && !out.ends_with(' ');
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+        if out.chars().count() >= 60 {
+            break;
+        }
+    }
+    let _ = pending_space;
+    out
+}
+
+/// 客户端模式特征（agent / chat / tools），从 system prompt 与工具数推断。
+///
+/// 不同客户端的模式 system prompt 形状不同，但都有稳定的自述短语。
+/// 规则故意保守：**宁可标成 `chat` 也不猜** —— 猜错比不标更误导。
+pub fn conversation_mode(req: &Value) -> &'static str {
+    let arr = req.get("messages").and_then(Value::as_array);
+    let sys = arr
+        .and_then(|a| a.iter().find(|m| m.get("role").and_then(Value::as_str) == Some("system")))
+        .map(text_of)
+        .unwrap_or_default();
+    let tools = req.get("tools").and_then(Value::as_array).map_or(0, |t| t.len());
+    // 自述短语按证据强度排；命中即返回。
+    if sys.contains("You are Trae") || sys.contains("You are an AI assistant called Trae") {
+        if tools > 0 || sys.contains("Builder") || sys.contains("SOLO") {
+            return "trae-agent";
+        }
+        return "trae-chat";
+    }
+    if sys.contains("Claude Code") || sys.contains("claude code") {
+        return "claude-code";
+    }
+    if tools > 0 {
+        return "agent";
+    }
+    "chat"
+}
+
 /// 会话身份（**不含账号、不含日期**）：上游模型 + 归一化后的首条 user。
 fn conversation_identity(model: &str, arr: &[Value]) -> String {
     let mut s = String::with_capacity(2200);
@@ -1837,7 +1891,7 @@ mod live_stream_tests {
         let before = crate::modules::gateway_live::snapshot(60)["kpi"]["active"]
             .as_u64()
             .unwrap();
-        let id = crate::modules::gateway_live::start("m-drop", "trae-cn", None);
+        let id = crate::modules::gateway_live::start("m-drop", "trae-cn", None, "", "");
         {
             let (_tx, rx) = tokio::sync::mpsc::channel(4);
             let body = RxStream { rx, live_id: id };
@@ -1856,6 +1910,65 @@ mod live_stream_tests {
             before,
             "响应体丢弃后不该还挂在「正在跑」"
         );
+    }
+}
+
+#[cfg(test)]
+mod downstream_profile_tests {
+    use super::{conversation_mode, conversation_title};
+    use serde_json::json;
+
+    /// 会话标题：取首条 user、折叠空白、截 60 字。数字保留（给人看的标题要有辨识度）。
+    #[test]
+    fn conversation_title_takes_first_user_folded_and_truncated() {
+        let req = json!({
+            "messages": [
+                {"role":"system","content":"sys"},
+                {"role":"user","content":"  帮我  修复\n第 12 轮的  报错  "},
+                {"role":"user","content":"第二条不该出现"}
+            ]
+        });
+        let t = conversation_title(&req);
+        assert_eq!(t, "帮我 修复 第 12 轮的 报错");
+        // 长消息截到 60 字
+        let long = "x".repeat(300);
+        let req2 = json!({"messages":[{"role":"user","content":long}]});
+        assert_eq!(conversation_title(&req2).chars().count(), 60);
+        // 没有 user 消息 → 空串（快照与 jsonl 会输出 null）
+        assert_eq!(conversation_title(&json!({"messages":[]})), "");
+    }
+
+    /// 客户端模式：Trae 自述短语 + 工具数推断；认不出就保守标 `chat`。
+    #[test]
+    fn conversation_mode_matches_trae_phrases_and_falls_back_to_chat() {
+        // Trae agent：自述短语 + 带工具
+        let agent = json!({
+            "messages":[{"role":"system","content":"You are Trae, an AI assistant."},
+                        {"role":"user","content":"hi"}],
+            "tools":[{"type":"function","function":{"name":"t"}}]
+        });
+        assert_eq!(conversation_mode(&agent), "trae-agent");
+        // Trae chat：自述短语、无工具
+        let chat = json!({
+            "messages":[{"role":"system","content":"You are Trae, an AI assistant."},
+                        {"role":"user","content":"hi"}]
+        });
+        assert_eq!(conversation_mode(&chat), "trae-chat");
+        // Claude Code
+        let cc = json!({
+            "messages":[{"role":"system","content":"You are Claude Code, Anthropic's official CLI."},
+                        {"role":"user","content":"hi"}]
+        });
+        assert_eq!(conversation_mode(&cc), "claude-code");
+        // 未知客户端但带工具 → 泛化 agent；啥都没有 → chat
+        let generic = json!({
+            "messages":[{"role":"system","content":"helpful assistant"},
+                        {"role":"user","content":"hi"}],
+            "tools":[{"type":"function","function":{"name":"t"}}]
+        });
+        assert_eq!(conversation_mode(&generic), "agent");
+        let plain = json!({"messages":[{"role":"user","content":"hi"}]});
+        assert_eq!(conversation_mode(&plain), "chat");
     }
 }
 

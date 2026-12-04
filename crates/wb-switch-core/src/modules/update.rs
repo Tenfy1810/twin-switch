@@ -1,12 +1,13 @@
-//! 自动更新：检查公开 GitHub Releases 上的新版本。
+//! 自动更新：检查 Gitee Releases 上的新版本（GitHub 过渡期兜底）。
 //!
-//! 版本检查**刻意不走 GitHub API**（`api.github.com` 对未认证请求限 60 次/小时/IP，
+//! 版本检查**刻意不走 API**（`api.github.com` 对未认证请求限 60 次/小时/IP，
 //! 一次误循环就会把配额打光），改用两条都不吃配额的路子：
 //!
-//! 1. **主端点**：release 资产里的 updater manifest（`latest.json`）。它挂在
-//!    `releases/latest/download/` 下，就是普通的资产下载，不计 API 配额；
-//! 2. **兜底端点**：请求 `/releases/latest` 但**不跟随重定向**，从 302 的
-//!    `Location` 头（形如 `.../releases/tag/v0.2.0`）里解析 tag。
+//! 1. **主端点**：Gitee raw 文件 `gitee.com/{owner}/{repo}/raw/main/latest.json`。
+//!    每次发版脚本都会把 latest.json 提交到 main，raw 下载不计 API 配额；
+//! 2. **兜底端点**：GitHub `releases/latest/download/latest.json`（老脚本同步的清单），
+//!    再失败则请求 `/releases/latest` 但**不跟随重定向**，从 302 的 `Location`
+//!    头（形如 `.../releases/tag/v0.2.0`）里解析 tag。
 //!
 //! 成功结果进程级缓存 6 小时（失败**不**缓存，否则一次网络抖动会冻住半小时）；
 //! 用户手动点「检查更新」传 `force=true` 绕过缓存。
@@ -25,6 +26,10 @@ use crate::modules::config::{
 
 /// 应用当前版本（来自 `Cargo.toml` 的 `package.version`）。
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 主发布源：Gitee（国内直连稳定）。
+pub const GITEE_OWNER: &str = "jianghuzhen";
+pub const GITEE_REPO: &str = "twin-switch";
+/// 过渡期兜底：GitHub（老安装包仍指向这里）。
 pub const GITHUB_OWNER: &str = "Tenfy1810";
 pub const GITHUB_REPO: &str = "twin-switch";
 
@@ -66,7 +71,7 @@ pub fn load_update_config() -> Value {
             }
         }
     }
-    json!({ "owner": GITHUB_OWNER, "repo": GITHUB_REPO, "proxy": proxy })
+    json!({ "owner": GITEE_OWNER, "repo": GITEE_REPO, "proxy": proxy })
 }
 
 /// 保存更新配置（界面暂未暴露入口，留给「网络设置」用）。
@@ -76,7 +81,7 @@ pub fn save_update_config(cfg: &Value) -> std::io::Result<()> {
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let clean = json!({ "owner": GITHUB_OWNER, "repo": GITHUB_REPO, "proxy": proxy });
+    let clean = json!({ "owner": GITEE_OWNER, "repo": GITEE_REPO, "proxy": proxy });
     std::fs::create_dir_all(store_dir())?;
     atomic_write(
         &update_config_file(),
@@ -114,16 +119,23 @@ pub fn compare_versions(a: &str, b: &str) -> i64 {
 
 /// updater manifest 的候选 URL（按优先级）。
 ///
-/// 本项目的 manifest 只有合并版 `latest.json` 一份（Windows 单平台分发），
-/// 但保留平台专名候选：将来若要分平台发，不必改客户端代码。
+/// **主端点走 Gitee raw 文件**（`gitee.com/{owner}/{repo}/raw/main/latest.json`）：
+/// raw 下载不计 API 配额，且每次发版脚本都会把 latest.json 提交到 main。
+/// 该地址会 302 到 raw.giteeusercontent.com（带签名参数），HTTP 客户端需跟随重定向。
+///
+/// **兜底走 GitHub release 资产**：过渡期老脚本若没同步 Gitee raw，仍能从 GitHub
+/// 拿到清单（清单里的下载地址已指向 Gitee）。
+///
+/// 保留平台专名候选：将来若要分平台发，不必改客户端代码。
 pub fn updater_manifest_urls(owner: &str, repo: &str, os: &str, arch: &str) -> Vec<String> {
     let os_slug = match os {
         "macos" | "darwin" => "macos",
         other => other,
     };
-    let mut urls = vec![format!(
+    let mut urls = vec![format!("https://gitee.com/{owner}/{repo}/raw/main/latest.json")];
+    urls.push(format!(
         "https://github.com/{owner}/{repo}/releases/latest/download/latest.json"
-    )];
+    ));
     urls.push(format!(
         "https://github.com/{owner}/{repo}/releases/latest/download/latest-{os_slug}-{arch}.json"
     ));
@@ -159,13 +171,15 @@ async fn fetch_manifest_version(
 /// 兜底端点：请求 `/releases/latest`，读 302 的 `Location` 头解析 tag。
 ///
 /// **必须禁止跟随重定向**：跟过去拿到的是发布页 HTML（几十 KB），既浪费流量又解析不出东西。
+/// Gitee 的 `/{owner}/{repo}/releases/latest` 与 GitHub 同构（302 → `/releases/tag/<tag>`），
+/// 解析逻辑通用。
 /// 成功返回 tag（如 `v0.2.0`），失败返回可读错误 + code（状态码或 -1）。
 async fn fetch_latest_tag(
     owner: &str,
     repo: &str,
     proxy: Option<&str>,
 ) -> Result<String, (String, i64)> {
-    let url = format!("https://github.com/{owner}/{repo}/releases/latest");
+    let url = format!("https://gitee.com/{owner}/{repo}/releases/latest");
     let mut headers = HashMap::new();
     headers.insert("Accept".to_string(), "text/html".to_string());
     headers.insert("User-Agent".to_string(), "TwinSwitch".to_string());
@@ -221,12 +235,12 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
     let owner = cfg
         .get("owner")
         .and_then(|v| v.as_str())
-        .unwrap_or(GITHUB_OWNER)
+        .unwrap_or(GITEE_OWNER)
         .to_string();
     let repo = cfg
         .get("repo")
         .and_then(|v| v.as_str())
-        .unwrap_or(GITHUB_REPO)
+        .unwrap_or(GITEE_REPO)
         .to_string();
     let configured_proxy = cfg
         .get("proxy")
@@ -234,7 +248,7 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
         .map(str::trim)
         .filter(|v| !v.is_empty());
     let proxy = proxy.or(configured_proxy);
-    let release_url = format!("https://github.com/{owner}/{repo}/releases/latest");
+    let release_url = format!("https://gitee.com/{owner}/{repo}/releases/latest");
     let current = APP_VERSION.to_string();
 
     // 主端点：updater manifest（release 资产下载，不计 GitHub API 配额）。
@@ -325,26 +339,28 @@ mod tests {
 
     #[test]
     fn updater_manifest_urls_prefers_merged_then_platform() {
-        let urls = updater_manifest_urls("Tenfy1810", "twin-switch", "windows", "x86_64");
+        let urls = updater_manifest_urls("jianghuzhen", "twin-switch", "windows", "x86_64");
         assert_eq!(
             urls,
             vec![
-                "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest.json",
-                "https://github.com/Tenfy1810/twin-switch/releases/latest/download/latest-windows-x86_64.json",
+                "https://gitee.com/jianghuzhen/twin-switch/raw/main/latest.json",
+                "https://github.com/jianghuzhen/twin-switch/releases/latest/download/latest.json",
+                "https://github.com/jianghuzhen/twin-switch/releases/latest/download/latest-windows-x86_64.json",
             ]
         );
     }
 
     #[test]
     fn updater_manifest_urls_normalizes_darwin_to_macos() {
-        let urls = updater_manifest_urls("Tenfy1810", "twin-switch", "darwin", "aarch64");
-        assert!(urls[1].ends_with("latest-macos-aarch64.json"), "{urls:?}");
+        let urls = updater_manifest_urls("jianghuzhen", "twin-switch", "darwin", "aarch64");
+        assert!(urls[2].ends_with("latest-macos-aarch64.json"), "{urls:?}");
     }
 
     #[test]
     fn version_constants_point_at_the_real_repo() {
+        assert_eq!(GITEE_OWNER, "jianghuzhen");
+        assert_eq!(GITEE_REPO, "twin-switch");
         assert_eq!(GITHUB_OWNER, "Tenfy1810");
-        assert_eq!(GITHUB_REPO, "twin-switch");
         assert!(!APP_VERSION.is_empty());
     }
 
@@ -352,8 +368,8 @@ mod tests {
     #[test]
     fn load_update_config_defaults_without_file() {
         let cfg = load_update_config();
-        assert_eq!(cfg.get("owner").and_then(Value::as_str), Some(GITHUB_OWNER));
-        assert_eq!(cfg.get("repo").and_then(Value::as_str), Some(GITHUB_REPO));
+        assert_eq!(cfg.get("owner").and_then(Value::as_str), Some(GITEE_OWNER));
+        assert_eq!(cfg.get("repo").and_then(Value::as_str), Some(GITEE_REPO));
         assert!(cfg.get("token").is_none());
     }
 }

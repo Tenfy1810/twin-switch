@@ -483,9 +483,9 @@ fn take_package_for_install() -> Result<DownloadedPackage, String> {
 /// 公开发布页地址（与 core 的 `update_check` 同源）。
 fn release_url() -> String {
     format!(
-        "https://github.com/{}/{}/releases/latest",
-        update::GITHUB_OWNER,
-        update::GITHUB_REPO
+        "https://gitee.com/{}/{}/releases/latest",
+        update::GITEE_OWNER,
+        update::GITEE_REPO
     )
 }
 
@@ -701,7 +701,7 @@ mod tests {
     fn release_url_points_at_the_public_repo() {
         assert_eq!(
             release_url(),
-            "https://github.com/Tenfy1810/twin-switch/releases/latest"
+            "https://gitee.com/jianghuzhen/twin-switch/releases/latest"
         );
     }
 }

@@ -66,6 +66,25 @@ function clock(ts: number): string {
  * 不显示「积分 / 金额消耗速率」：Trae / Qoder 的 credits 只能查接口（缓存 15 分钟），
  * 没有逐请求的积分单价，任何"每秒烧了多少积分"都是编的。宁可空着。
  */
+/**
+ * 「正在跑」条的宽度（6-96 的整数百分比）。
+ *
+ * 上游流式响应**没有可靠的总量**（Content-Length 缺失/分块），真实百分比算不出来；
+ * 旧版用 `gotBytes / maxBytes` 相对比较，单请求时恒满格、字节还在涨，非常迷惑。
+ *
+ * 现在用**对数刻度**把已收字节映射到 6%~96%：
+ * - 每翻一倍（1KB→2KB→4KB→…）宽度涨一档，永远留 4% 空隙——满格只属于「已收尾」，
+ *   跑着的请求不满格，就不会出现「满格了字还在出」的矛盾；
+ * - 64KB 之后封顶 96%：长回复不再无限逼近满格，视觉上仍留有「还在跑」的余地。
+ */
+function activeWidth(gotBytes: number): number {
+  if (gotBytes <= 0) return 6;
+  const kb = gotBytes / 1024;
+  // log2 刻度：1KB→6%、2KB→21%、4KB→36% … 每翻一倍 +15%，64KB 及以上封顶 96%
+  const pct = 6 + Math.min(6, Math.floor(Math.log2(Math.max(kb, 1)))) * 15;
+  return Math.min(96, Math.max(6, Math.round(pct)));
+}
+
 export function GatewayLivePanel({ running }: { running: boolean }) {
   const [win, setWin] = useState<60 | 300 | 3600>(60);
   const [snap, setSnap] = useState<GatewayLiveSnapshot | null>(null);
@@ -124,8 +143,6 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
     for (const a of snap?.active ?? []) if (a.key) set.add(a.key);
     return [...set];
   }, [snap]);
-  const maxBytes = Math.max(1, ...(snap?.active ?? []).map((a) => a.gotBytes));
-
   return (
     <section className="rounded-xl border border-border bg-card p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -330,7 +347,7 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                               "h-full rounded",
                               a.phase === "streaming" ? "bg-emerald-600" : "bg-sky-600/60",
                             )}
-                            style={{ width: `${Math.max(6, Math.round((a.gotBytes / maxBytes) * 100))}%` }}
+                            style={{ width: `${activeWidth(a.gotBytes)}%` }}
                           />
                         </div>
                         <span className="w-14 shrink-0 text-right font-mono text-[10px] text-muted-foreground">

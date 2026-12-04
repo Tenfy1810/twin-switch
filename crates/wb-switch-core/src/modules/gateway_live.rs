@@ -1,4 +1,4 @@
-//! 积分共享页的**实时监控**：内存里的秒级计数器。
+﻿//! 积分共享页的**实时监控**：内存里的秒级计数器。
 //!
 //! ## 为什么不直接读 `gateway-metrics.jsonl`
 //!
@@ -90,6 +90,12 @@ struct Active {
     model: String,
     scope: String,
     key_id: Option<String>,
+    /// 会话标题（首条 user 前 60 字，给人看）。
+    title: String,
+    /// 客户端模式特征（`trae-agent` / `chat` 等，见 `gateway_stream::conversation_mode`）。
+    mode: String,
+    /// 下游显示名：按 `key_id` 反查「拨 Key」的备注名，拿不到就回退 key 前 8 位。
+    downstream: String,
     /// 落到的上游池 key（`qoder:xxx` 等）。`set_upstream` 之后才有，空 = 还没选到号。
     upstream: String,
     /// 上游显示名（`PoolEntry::label`）。空 = 没拿到显示名，界面回退池 key。
@@ -102,9 +108,18 @@ struct Active {
 
 /// 一条已经收尾的请求（快照里 `recent` 数组的行，给面板「最近请求」表）。
 struct Recent {
+    /// 请求 id。`abandon` 与 `finish` 是同一条请求的两个收尾口，
+    /// 靠它才能在「abandon 先跑」时把中断行改写回真实结果。
+    id: u64,
     ts_ms: i64,
     model: String,
     scope: String,
+    /// 会话标题（首条 user 前 60 字）。
+    title: String,
+    /// 客户端模式特征（`trae-agent` / `chat` 等）。
+    mode: String,
+    /// 下游显示名：按 `key_id` 反查「拨 Key」的备注名，拿不到就回退 key 前 8 位。
+    downstream: String,
     /// 显示名优先，没有就回退池 key —— 推好之后界面拿来即用，不再各自回退一遍。
     upstream: String,
     ok: bool,
@@ -162,9 +177,16 @@ fn lock() -> std::sync::MutexGuard<'static, State> {
 // ---------------------------------------------------------------------------
 
 /// 登记一条请求，返回 id（`Trace::live_id`）。
-pub fn start(model: &str, scope: &str, key_id: Option<&str>) -> u64 {
+///
+/// `title` / `mode` 是下游画像（会话标题 + 客户端模式），请求入口就能拿到；
+/// `key_id` 顺手在这解析成显示名（`downstream`），收尾时不用再查文件。
+pub fn start(model: &str, scope: &str, key_id: Option<&str>, title: &str, mode: &str) -> u64 {
     let id = next_id();
     let mut st = lock();
+    let downstream = key_id
+        .filter(|k| !k.is_empty())
+        .map(|k| key_name(&mut st, k))
+        .unwrap_or_default();
     if st.active.len() >= MAX_ACTIVE {
         // 只留最近的：老条目丢掉（它的 finish 会找不到 → 幂等忽略）
         st.active.remove(0);
@@ -174,6 +196,9 @@ pub fn start(model: &str, scope: &str, key_id: Option<&str>) -> u64 {
         model: model.to_string(),
         scope: scope.to_string(),
         key_id: key_id.map(str::to_string),
+        title: title.to_string(),
+        mode: mode.to_string(),
+        downstream,
         upstream: String::new(),
         upstream_label: String::new(),
         started_ms: now_ms(),
@@ -223,6 +248,18 @@ pub fn set_upstream(id: u64, key: &str, label: &str) {
     }
 }
 
+/// 补会话标题与客户端模式（`Trace::set_downstream` 转发；请求体解析后才有）。
+pub fn set_downstream(id: u64, title: &str, mode: &str) {
+    if id == 0 {
+        return;
+    }
+    let mut st = lock();
+    if let Some(a) = st.active.iter_mut().find(|a| a.id == id) {
+        a.title = title.to_string();
+        a.mode = mode.to_string();
+    }
+}
+
 /// 上游的显示串：显示名前带上产品（`qoder / trae / wb`），让人一眼分清同名账号
 /// 挂在哪个产品下（2026-12-04 用户要求）。产品取自池 key 前缀 —— key 本身就是
 /// 事实来源，不用再传一个参数。没有显示名就回退池 key（它自带 `qoder:` 前缀）。
@@ -249,6 +286,37 @@ fn push_recent(st: &mut State, r: Recent) {
     st.recent.push_back(r);
     if st.recent.len() > MAX_RECENT {
         st.recent.pop_front();
+    }
+}
+
+/// `finish` 晚于 `abandon` 到达时，把最近表里那条「中断」行改写成真实结果。
+///
+/// 只改这一条（按请求 `id` 从尾部往前找中断行，abandon 刚写的通常就是表尾），
+/// 找不到就直接放弃——宁可少一条，也不编一条。
+fn amend_aborted_recent(
+    st: &mut State,
+    id: u64,
+    ok: bool,
+    prompt: Option<i64>,
+    completion: Option<i64>,
+    ttft_ms: Option<i64>,
+    total_ms: i64,
+    err: &str,
+) {
+    let Some(pos) = st.recent.iter().rposition(|r| r.id == id && r.aborted) else {
+        return;
+    };
+    let r = &mut st.recent[pos];
+    r.ok = ok;
+    r.aborted = false;
+    r.error = err.to_string();
+    r.prompt = prompt;
+    r.completion = completion;
+    if ttft_ms.is_some() {
+        r.ttft_ms = ttft_ms;
+    }
+    if total_ms > 0 {
+        r.total_ms = total_ms;
     }
 }
 
@@ -309,14 +377,30 @@ pub fn finish(
 
     let mut st = lock();
     let Some(pos) = st.active.iter().position(|a| a.id == id) else {
-        // 已经结束（或被 `abandon` 清掉）：不重复记数。
+        // 活跃表里没有这条 = `abandon` 已经抢先收过尾了。
+        //
+        // ⚠️ 这不是罕见路径，而是**流式的常态时序**（2026-12-04 用户实测：面板里
+        // 成功请求一条都看不到）：客户端（Trae）收完最后一帧立刻断开 → hyper 丢弃
+        // `RxStream` → `abandon` 先跑，往最近表写了一条「中断」；泵任务随后的
+        // `trace.finish(true, …)` 在这里找不到条目就直接 return —— 成功结果永远
+        // 进不了最近表与统计桶，但 jsonl 落盘（在 `Trace::finish` 里）不受影响，
+        // 于是出现「面板全是中断、文件里全是成功」的劈叉。
+        //
+        // 修法：把最近表尾部那条**同 id 的「中断」行就地改写成真实结果**——
+        // token、成败、耗时此刻都是权威值。桶计数保持「中断」格不动（它已经
+        // 表达过「这条连接曾被丢弃」，数值统计以改写后的最近行为准）。
+        amend_aborted_recent(&mut st, id, ok, raw_prompt, raw_completion, ttft_ms, total_ms, err);
         return;
     };
     let a = st.active.remove(pos);
     push_recent(
         &mut st,
         Recent {
+            id,
             ts_ms: now,
+            title: a.title.clone(),
+            mode: a.mode.clone(),
+            downstream: a.downstream.clone(),
             model: a.model.clone(),
             scope: a.scope.clone(),
             upstream: upstream_display(upstream_label, &a.upstream_label, &a.upstream),
@@ -390,7 +474,11 @@ pub fn abandon(id: u64) {
     push_recent(
         &mut st,
         Recent {
+            id,
             ts_ms: now,
+            title: a.title.clone(),
+            mode: a.mode.clone(),
+            downstream: a.downstream.clone(),
             model: a.model.clone(),
             scope: a.scope.clone(),
             upstream: upstream_display("", &a.upstream_label, &a.upstream),
@@ -505,6 +593,8 @@ pub fn snapshot(window_secs: u64) -> Value {
             json!({
                 "model": a.model,
                 "scope": a.scope,
+                "title": if a.title.is_empty() { Value::Null } else { json!(a.title) },
+                "mode": if a.mode.is_empty() { Value::Null } else { json!(a.mode) },
                 // 上游显示串（产品 · 显示名，没有显示名回退池 key），统一走
                 // `upstream_display`，与「最近请求」表保持同一口径
                 "upstream": upstream_display("", &a.upstream_label, &a.upstream),
@@ -571,6 +661,9 @@ pub fn snapshot(window_secs: u64) -> Value {
             .map(|r| {
                 json!({
                     "ts": r.ts_ms,
+                    "title": if r.title.is_empty() { Value::Null } else { json!(r.title) },
+                    "mode": if r.mode.is_empty() { Value::Null } else { json!(r.mode) },
+                    "downstream": if r.downstream.is_empty() { Value::Null } else { json!(r.downstream) },
                     "model": r.model,
                     "scope": r.scope,
                     "upstream": r.upstream,
@@ -804,7 +897,7 @@ mod tests {
         let before_active = b0["kpi"]["active"].as_u64().unwrap();
         let before_in = sum("inTok");
 
-        let id = start("m1", "trae-cn", Some("k1"));
+        let id = start("m1", "trae-cn", Some("k1"), "", "");
         first_byte(id);
         note_output(id, 1024);
         finish(id, true, Some(100), Some(10), Some(300), false, "", 1200, "");
@@ -830,7 +923,7 @@ mod tests {
     fn finish_is_idempotent() {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["requests"].as_u64().unwrap();
-        let id = start("m2", "wb", None);
+        let id = start("m2", "wb", None, "", "");
         finish(id, true, Some(1), Some(1), None, false, "", 800, "");
         finish(id, true, Some(1), Some(1), None, false, "", 800, "");
         assert_eq!(
@@ -846,7 +939,7 @@ mod tests {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["active"].as_u64().unwrap();
         {
-            let id = start("m3", "qoder", None);
+            let id = start("m3", "qoder", None, "", "");
             let _g2 = ActiveGuard(id);
             assert!(snapshot(60)["kpi"]["active"].as_u64().unwrap() >= before + 1);
         }
@@ -859,7 +952,7 @@ mod tests {
     fn disarmed_guard_hands_over_lifetime() {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["active"].as_u64().unwrap();
-        let id = start("m9", "trae-cn", None);
+        let id = start("m9", "trae-cn", None, "", "");
         {
             let mut g = ActiveGuard(id);
             g.disarm();
@@ -877,7 +970,7 @@ mod tests {
     #[test]
     fn active_entry_reports_phase_and_bytes() {
         let _g = tlock();
-        let id = start("m4", "trae-cn", None);
+        let id = start("m4", "trae-cn", None, "", "");
         let find = || {
             snapshot(60)["active"]
                 .as_array()
@@ -903,7 +996,7 @@ mod tests {
     fn fail_rate_alert_needs_a_sample() {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["requests"].as_u64().unwrap();
-        let id = start("m5", "trae-cn", None);
+        let id = start("m5", "trae-cn", None, "", "");
         finish(id, false, None, None, None, false, "", 500, "boom");
         // 窗口内样本不足（< 5 条）时不该有失败率告警
         if snapshot(60)["kpi"]["requests"].as_u64().unwrap() - before < 5 {
@@ -911,7 +1004,7 @@ mod tests {
         }
 
         for _ in 0..5 {
-            let id = start("m5", "trae-cn", None);
+            let id = start("m5", "trae-cn", None, "", "");
             finish(id, false, None, None, None, false, "", 500, "boom");
         }
         assert!(
@@ -925,7 +1018,7 @@ mod tests {
     #[test]
     fn queued_is_its_own_alert() {
         let _g = tlock();
-        let id = start("m6", "trae-cn", None);
+        let id = start("m6", "trae-cn", None, "", "");
         finish(id, true, Some(1), Some(1), None, true, "", 900, "");
         let kinds = alert_kinds();
         assert!(kinds.contains(&"queued".to_string()), "{kinds:?}");
@@ -938,7 +1031,7 @@ mod tests {
         let b = snapshot(60);
         let before_abort = b["kpi"]["aborted"].as_u64().unwrap();
         let before_req = b["kpi"]["requests"].as_u64().unwrap();
-        let id = start("m10", "trae-cn", None);
+        let id = start("m10", "trae-cn", None, "", "");
         abandon(id);
         let s = snapshot(60);
         assert_eq!(s["kpi"]["aborted"].as_u64().unwrap(), before_abort + 1);
@@ -954,7 +1047,7 @@ mod tests {
     fn abandon_after_finish_is_not_double_counted() {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["aborted"].as_u64().unwrap();
-        let id = start("m11", "trae-cn", None);
+        let id = start("m11", "trae-cn", None, "", "");
         finish(id, true, Some(1), Some(1), None, false, "", 800, "");
         abandon(id);
         assert_eq!(snapshot(60)["kpi"]["aborted"].as_u64().unwrap(), before);
@@ -965,7 +1058,7 @@ mod tests {
     fn stale_active_is_swept() {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["active"].as_u64().unwrap();
-        let id = start("m8", "trae-cn", None);
+        let id = start("m8", "trae-cn", None, "", "");
         assert_eq!(snapshot(60)["kpi"]["active"].as_u64().unwrap(), before + 1);
         // 挪到 21 分钟前
         debug_age(id, 21 * 60 * 1000);
@@ -990,7 +1083,7 @@ mod tests {
     fn rates_are_per_window() {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["requests"].as_u64().unwrap() as f64;
-        let id = start("m7", "trae-cn", None);
+        let id = start("m7", "trae-cn", None, "", "");
         finish(id, true, Some(600), Some(60), None, false, "", 1500, "");
         let s = snapshot(60);
         let req = s["kpi"]["requests"].as_u64().unwrap() as f64;
@@ -1003,7 +1096,7 @@ mod tests {
     #[test]
     fn recent_keeps_finished_row_with_upstream() {
         let _g = tlock();
-        let id = start("m-recent-1", "workbuddy-cn", None);
+        let id = start("m-recent-1", "workbuddy-cn", None, "帮我写个冒烟测试", "trae-agent");
         set_upstream(id, "workbuddy:acc9", "九号");
         finish(
             id,
@@ -1031,8 +1124,12 @@ mod tests {
         assert_eq!(row["completionTokens"], json!(3));
         assert_eq!(row["totalMs"], json!(900));
         assert_eq!(row["ttftMs"], json!(120));
+        // 下游画像三列：标题 / 模式原样进最近表；无 Key 时下游为 null
+        assert_eq!(row["title"], json!("帮我写个冒烟测试"));
+        assert_eq!(row["mode"], json!("trae-agent"));
+        assert_eq!(row["downstream"], Value::Null);
         // 桶里只存归零后的值，None 会变 0；最近表必须保住「上游没给」这个事实。
-        let id2 = start("m-recent-2", "trae-cn", None);
+        let id2 = start("m-recent-2", "trae-cn", None, "", "");
         finish(id2, true, None, None, None, false, "", 100, "");
         let snap2 = snapshot(60);
         let arr2 = snap2["recent"].as_array().unwrap();
@@ -1047,7 +1144,7 @@ mod tests {
     #[test]
     fn recent_aborted_row_falls_back_to_pool_key() {
         let _g = tlock();
-        let id = start("m-recent-3", "qoder", None);
+        let id = start("m-recent-3", "qoder", None, "", "");
         set_upstream(id, "qoder:acc2", "");
         abandon(id);
         let snap = snapshot(60);
@@ -1068,10 +1165,67 @@ mod tests {
     fn recent_is_bounded() {
         let _g = tlock();
         for _ in 0..(MAX_RECENT + 5) {
-            let id = start("m-ring", "trae-cn", None);
+            let id = start("m-ring", "trae-cn", None, "", "");
             finish(id, true, None, None, None, false, "", 10, "");
         }
         let n = snapshot(60)["recent"].as_array().unwrap().len();
         assert!(n <= MAX_RECENT, "最近表应当有上限，实际 {n} 条");
+    }
+
+    /// 流式常态时序：客户端收完最后一帧立刻断开，`abandon` 抢在 `finish` 前面跑。
+    ///
+    /// 修法前：finish 找不到活跃条目直接 return → 成功结果永远进不了最近表，
+    /// 面板显示全是「中断」而 jsonl 里全是成功（2026-12-04 用户实测）。
+    /// 修法后：中断行被改写回真实结果。
+    #[test]
+    fn finish_after_abandon_amends_the_aborted_row() {
+        let _g = tlock();
+        let id = start("m-amend", "workbuddy-cn", None, "修复网关面板", "trae-agent");
+        set_upstream(id, "workbuddy:acc-amend", "九号");
+        first_byte(id);
+        abandon(id);
+        // abandon 后最近表里应有一条中断
+        let row = snapshot(60)["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["model"] == json!("m-amend"))
+            .expect("中断行应存在")
+            .clone();
+        assert_eq!(row["aborted"], json!(true));
+
+        // 泵任务随后带着真实结果来收尾
+        finish(id, true, Some(33932), Some(173), Some(2292), false, "九号", 4463, "");
+        let row = snapshot(60)["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["model"] == json!("m-amend"))
+            .expect("改写后行应存在")
+            .clone();
+        assert_eq!(row["aborted"], json!(false), "中断应被改写为正常收尾");
+        assert_eq!(row["ok"], json!(true));
+        assert_eq!(row["promptTokens"], json!(33932));
+        assert_eq!(row["completionTokens"], json!(173));
+        assert_eq!(row["upstream"], json!("wb · 九号"));
+        // 改写不许丢下游画像
+        assert_eq!(row["title"], json!("修复网关面板"));
+        assert_eq!(row["mode"], json!("trae-agent"));
+    }
+
+    /// finish-after-abandon 但最近表里没有对应中断行（被挤出 30 条窗口）：
+    /// 安静放弃，不许编造新行。
+    #[test]
+    fn amend_without_matching_row_is_a_noop() {
+        let _g = tlock();
+        let before = snapshot(60)["recent"].as_array().unwrap().len();
+        let id = start("m-amend-none", "trae-cn", None, "", "");
+        // 不 abandon、不 finish，直接伪造「条目已不在活跃表」的场景：
+        // 用 0 之外的 id 但把它从活跃表里拿掉 —— 走 amend 分支必须找不到行。
+        crate::modules::gateway_live::debug_age(id, 21 * 60 * 1000); // 触发清扫
+        snapshot(60); // 清扫在快照时执行
+        finish(id, true, Some(1), Some(1), None, false, "", 10, "");
+        let after = snapshot(60)["recent"].as_array().unwrap().len();
+        assert_eq!(after, before, "无匹配行时不应新增任何行");
     }
 }
