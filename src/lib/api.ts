@@ -3135,6 +3135,12 @@ export interface GatewayLiveActive {
   key: string;
   /** 路由到的上游显示名（没有显示名时是池 key；还没选到号时是空串）。 */
   upstream: string;
+  /** 会话标题（首条 user 消息前 60 字；请求体解析前是空串）。 */
+  title: string;
+  /** 客户端模式特征（`trae-agent` / `claude-code` / `chat` 等；解析前是空串）。 */
+  mode: string;
+  /** 下游 Key 显示名（拨 Key 备注名；无 Key 时是空串）。 */
+  downstream: string;
   elapsedMs: number;
   ttftMs: number | null;
   /** `waiting` = 还没吐首字；`streaming` = 已经在输出。 */
@@ -3167,6 +3173,12 @@ export interface GatewayLiveRecent {
   scope: string;
   /** 路由到的上游显示名（没有显示名时是池 key；没选到号是空串）。 */
   upstream: string;
+  /** 会话标题（首条 user 消息前 60 字；`null` = 请求里没有 user 消息）。 */
+  title: string | null;
+  /** 客户端模式特征（`trae-agent` / `claude-code` / `chat` 等）。 */
+  mode: string | null;
+  /** 下游 Key 显示名（拨 Key 备注名；无 Key 时 `null`）。 */
+  downstream: string | null;
   ok: boolean;
   /** 被中断（客户端停止 / 守卫兜底）：不算失败，也没有 token。 */
   aborted: boolean;

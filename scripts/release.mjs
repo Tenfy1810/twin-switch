@@ -280,18 +280,25 @@ async function publishToGitee(version, { setup, sig }) {
   const repoPath = `/repos/${GITEE_OWNER}/${GITEE_REPO}`;
 
   let { status, body: release } = await giteeApi(token, `${repoPath}/releases/tags/${tag}`);
-  if (status === 404) {
+  // ⚠️ Gitee 实测怪癖：tag 存在但还没有 Release 时，GET `/releases/tags/<tag>` 返回
+  // 200 + 空体（body=null）而不是 404。所以「不存在」的判定必须同时看 body.id。
+  if (status === 404 || !release?.id) {
     const created = await giteeApi(token, `${repoPath}/releases`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         tag_name: tag,
+        // ⚠️ Gitee v5 必填：不传报 400 target_commitish is missing。
+        // tag 已存在时这个值只是关联目标，填 main 即可。
+        target_commitish: "main",
         name: tag,
         body: notes || `TwinSwitch ${tag}`,
         prerelease: false,
       }),
     });
-    if (created.status >= 300) die(`创建 Gitee Release 失败：${created.status} ${JSON.stringify(created.body)}`);
+    if (created.status >= 300 || !created.body?.id) {
+      die(`创建 Gitee Release 失败：${created.status} ${JSON.stringify(created.body)}`);
+    }
     release = created.body;
     log(`已创建 Gitee Release ${tag}`);
   } else if (status >= 300) {
@@ -325,7 +332,7 @@ async function uploadGiteeManifest(token, version, manifestPath) {
   const tag = `v${version}`;
   const repoPath = `/repos/${GITEE_OWNER}/${GITEE_REPO}`;
   const rel = await giteeApi(token, `${repoPath}/releases/tags/${tag}`);
-  if (rel.status >= 300) return warn(`回传 latest.json 失败：查 Release ${rel.status}`);
+  if (rel.status >= 300 || !rel.body?.id) return warn(`回传 latest.json 失败：查 Release ${rel.status}（body=${JSON.stringify(rel.body).slice(0, 120)}）`);
   await giteeUploadFile(token, rel.body.id, "latest.json", manifestPath);
 }
 
@@ -405,7 +412,8 @@ function gitSyncManifest(version, manifestPath) {
   copyFileSync(manifestPath, target);
   const git = (args, opts = {}) =>
     execFileSync("git", args, { cwd: ROOT, encoding: "utf8", env: process.env, ...opts });
-  git(["add", "latest.json"]);
+  // latest.json 在 .gitignore 里（防止开发期误提交产物清单），发布落库必须 -f 强制加回。
+  git(["add", "-f", "latest.json"]);
   const staged = git(["status", "--porcelain", "latest.json"]).trim();
   if (staged) {
     git(["commit", "-m", `chore: update latest.json to v${version}`]);

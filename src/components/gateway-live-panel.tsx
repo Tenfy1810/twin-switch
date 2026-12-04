@@ -340,6 +340,16 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                           {secs(a.elapsedMs)}
                         </span>
                       </div>
+                      {(a.title || a.mode) && (
+                        <div className="mt-0.5 flex items-baseline gap-1.5 text-[10px] text-muted-foreground">
+                          {a.mode && (
+                            <span className="shrink-0 rounded bg-muted px-1 font-mono">{a.mode}</span>
+                          )}
+                          <span className="min-w-0 truncate" title={a.title || undefined}>
+                            {a.title || "（还没解析出会话标题）"}
+                          </span>
+                        </div>
+                      )}
                       <div className="mt-1 flex items-center gap-2">
                         <div className="h-[3px] flex-1 overflow-hidden rounded bg-muted">
                           <div
@@ -423,12 +433,13 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
               </p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-[11px]">
+                <table className="w-full min-w-[760px] text-[11px]">
                   <thead>
                     <tr className="border-b border-border text-left text-muted-foreground">
                       <th className="py-1 pr-2 font-normal">时间</th>
                       <th className="pr-2 font-normal">模型</th>
                       <th className="pr-2 font-normal">上游</th>
+                      <th className="pr-2 font-normal">会话 / 下游</th>
                       <th className="pr-2 text-right font-normal">耗时</th>
                       <th className="pr-2 text-right font-normal">首字</th>
                       <th className="pr-2 text-right font-normal">输入 / 输出 tok</th>
@@ -447,6 +458,17 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                         </td>
                         <td className="max-w-[140px] truncate pr-2" title={r.upstream || undefined}>
                           {r.upstream || "—"}
+                        </td>
+                        <td className="max-w-[180px] truncate pr-2">
+                          <span title={r.title || undefined}>{r.title || "—"}</span>
+                          <span className="block truncate text-[10px] text-muted-foreground">
+                            {[
+                              r.mode && <span key="m" className="font-mono">{r.mode}</span>,
+                              r.downstream,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "—"}
+                          </span>
                         </td>
                         <td className="pr-2 text-right font-mono">{secs(r.totalMs)}</td>
                         <td className="pr-2 text-right font-mono text-muted-foreground">
