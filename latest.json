@@ -1,0 +1,15 @@
+{
+  "version": "0.4.26",
+  "notes": "发布链路迁移 Gitee 主源（GitHub 兜底）；监控面板新增会话标题/客户端模式/下游 Key 三列；修复收尾竞态导致面板全中断的误报；进度条改对数刻度",
+  "pub_date": "2026-12-04T10:24:54Z",
+  "platforms": {
+    "windows-x86_64-nsis": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTanZ2Y0VQTE5mdUhHaDcxYVJVWDBWcU96cVBpUzQzYmpXaHNKK1luaFBpd3RlMzkvTXdxelJyS3pkSUVQckRPMHJEck5qclRFRHQ4K0xoOHpPT1oxcWtDa1B0N2FjNUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzc5NzIzCWZpbGU6VHdpblN3aXRjaF8wLjQuMjZfeDY0LXNldHVwLmV4ZQpxSWVhSnNLYTFJZTlrUVdTaEl0ak0yMGJpVlVVZ0gzeWJKWms4bG15ZHhybUlodGp4dkM1a3hqN0dJT2xnWVBNNi9BMjFKcTVOYXg0bE84aXBIamFBZz09Cg==",
+      "url": "https://gitee.com/jianghuzhen/twin-switch/releases/download/v0.4.26/TwinSwitch_0.4.26_x64-setup.exe"
+    },
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTanZ2Y0VQTE5mdUhHaDcxYVJVWDBWcU96cVBpUzQzYmpXaHNKK1luaFBpd3RlMzkvTXdxelJyS3pkSUVQckRPMHJEck5qclRFRHQ4K0xoOHpPT1oxcWtDa1B0N2FjNUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzc5NzIzCWZpbGU6VHdpblN3aXRjaF8wLjQuMjZfeDY0LXNldHVwLmV4ZQpxSWVhSnNLYTFJZTlrUVdTaEl0ak0yMGJpVlVVZ0gzeWJKWms4bG15ZHhybUlodGp4dkM1a3hqN0dJT2xnWVBNNi9BMjFKcTVOYXg0bE84aXBIamFBZz09Cg==",
+      "url": "https://gitee.com/jianghuzhen/twin-switch/releases/download/v0.4.26/TwinSwitch_0.4.26_x64-setup.exe"
+    }
+  }
+}
