@@ -24,13 +24,14 @@ fn main() {
 
     // ② 再收一条已经完成的（带真实 usage 形状）
     let done = gateway_live::start("qoder:GLM-5.3-Flash", "qoder-cn", Some("demo-key-a"));
+    gateway_live::set_upstream(done, "qoder:acc7", "Qoder 七号");
     gateway_live::first_byte(done);
     gateway_live::note_output(done, 12 * 1024);
-    gateway_live::finish(done, true, Some(2656), Some(37), Some(2100), false);
+    gateway_live::finish(done, true, Some(2656), Some(37), Some(2100), false, "Qoder 七号", 5200, "");
 
     // ③ 一条排队过的（用来验证告警那一档）
     let queued = gateway_live::start("trae:GLM-5.3-Flash", "trae-cn", Some("demo-key-a"));
-    gateway_live::finish(queued, true, Some(10), Some(5), None, true);
+    gateway_live::finish(queued, true, Some(10), Some(5), None, true, "", 800, "");
 
     let snap = gateway_live::snapshot(win);
     println!(
@@ -46,8 +47,12 @@ fn main() {
         ("kpi.active", snap.pointer("/kpi/active").is_some()),
         ("series[].inTok", snap.pointer("/series/0/inTok").is_some()),
         ("active[].phase", snap.pointer("/active/0/phase").is_some()),
+        ("active[].upstream", snap.pointer("/active/0/upstream").is_some()),
         ("active[].gotBytes", snap.pointer("/active/0/gotBytes").is_some()),
         ("keys[].promptTokens", snap.pointer("/keys/0/promptTokens").is_some()),
+        ("recent[].upstream", snap.pointer("/recent/0/upstream").is_some()),
+        ("recent[].totalMs", snap.pointer("/recent/0/totalMs").is_some()),
+        ("recent[].promptTokens", snap.pointer("/recent/0/promptTokens").is_some()),
         ("alerts[].kind", snap.pointer("/alerts/0/kind").is_some()),
     ];
     for (name, ok) in checks {

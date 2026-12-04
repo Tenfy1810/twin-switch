@@ -1475,7 +1475,7 @@ async fn chat(
     for cand in cands.iter().take(MAX_FAILOVER) {
         tried += 1;
         let mut t = trace.clone();
-        t.hit(&cand.scope, &cand.key);
+        t.hit(&cand.scope, &cand.key, &cand.label);
         t.failovers = tried - 1;
         match forward(cand, &bare, &upstream_req, stream_ok, t).await {
             Ok(Upstream::Json(resp)) => {
@@ -1484,7 +1484,7 @@ async fn chat(
                 // 成功了就把这个号之前记的冷却撤掉，别让一次偶发失败按它 60 秒。
                 gateway_pool::clear_cooldown(&cand.key, Some(&bare));
                 let mut done = trace.clone();
-                done.hit(&cand.scope, &cand.key);
+                done.hit(&cand.scope, &cand.key, &cand.label);
                 done.failovers = tried - 1;
                 if let Some(u) = resp.get("usage") {
                     done.usage(u);
@@ -1535,7 +1535,7 @@ async fn chat(
                 // 原来只在 `t`（每轮 clone）上 hit，失败时落盘的 trace 里 scope/account
                 // 是**空的** —— 2026-10-26 排 11128 时翻指标，失败行全是空账号，根本
                 // 不知道是哪个号被拒（成功行反而有）。失败比成功更需要这个信息。
-                trace.hit(&cand.scope, &cand.key);
+                trace.hit(&cand.scope, &cand.key, &cand.label);
                 trace.failovers = tried - 1;
                 let failover = should_failover(code.as_u16(), &msg);
                 log_failover(&model, &cand.key, code.as_u16(), &msg, failover);

@@ -30,6 +30,11 @@ pub struct Trace {
     pub model: String,
     pub scope: String,
     pub account: String,
+    /// 上游账号的**显示名**（`PoolEntry::label`，如「Trae-小号」）。
+    ///
+    /// `account` 是池 key（排查用），这个是给人看的名字；实时监控的「最近请求」
+    /// 表拿它当「上游」列，用户不用再对着 `qoder:acc3` 猜是哪个号。
+    pub account_label: String,
     pub stream: bool,
     pub started: std::time::Instant,
     /// 首字（正文或工具调用）延迟，毫秒。
@@ -104,6 +109,7 @@ impl Trace {
             model: model.to_string(),
             scope: String::new(),
             account: String::new(),
+            account_label: String::new(),
             stream,
             started: std::time::Instant::now(),
             first_byte_ms: None,
@@ -131,13 +137,15 @@ impl Trace {
         self.started.elapsed().as_millis() as i64
     }
 
-    /// 这次请求落到了哪个作用域 / 哪个账号。
-    pub fn hit(&mut self, scope: &str, account: &str) {
+    /// 这次请求落到了哪个作用域 / 哪个账号。`label` 是账号的显示名（可为空）。
+    pub fn hit(&mut self, scope: &str, account: &str, label: &str) {
         self.scope = scope.to_string();
         self.account = account.to_string();
+        self.account_label = label.to_string();
         // 条目已在 `new()` 里登记过（克隆共享同一个 id），这里只补「最终用的是谁」。
         crate::modules::gateway_live::set_scope(self.live_id, scope);
         crate::modules::gateway_live::set_key(self.live_id, self.key_id.as_deref());
+        crate::modules::gateway_live::set_upstream(self.live_id, account, label);
     }
 
     pub fn note_failover(&mut self) {
@@ -199,7 +207,14 @@ impl Trace {
                 self.completion_tokens,
             );
         }
-        // 实时监控收尾（活跃 -1 + 计入秒桶/分钟桶）。与落盘同一收口，不会漏也不会重复。
+        // 实时监控收尾（活跃 -1 + 计入秒桶/分钟桶 + 「最近请求」表一行）。
+        // 与落盘同一收口，不会漏也不会重复。失败原因 / 总耗时只有这里才有
+        // （活跃条目上只有开始时刻），一并交给最近表。
+        let flat: String = err
+            .replace(['\n', '\r', '\t'], " ")
+            .chars()
+            .take(300)
+            .collect();
         crate::modules::gateway_live::finish(
             self.live_id,
             ok,
@@ -207,12 +222,10 @@ impl Trace {
             self.completion_tokens,
             self.first_byte_ms,
             self.queued,
+            &self.account_label,
+            self.elapsed_ms(),
+            &flat,
         );
-        let flat: String = err
-            .replace(['\n', '\r', '\t'], " ")
-            .chars()
-            .take(300)
-            .collect();
         let line = json!({
             "ts": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             "model": self.model,
@@ -292,9 +305,9 @@ mod live_link_tests {
         let mut base = Trace::new("m-clone", true);
         base.key_id = Some("k1".into());
         let mut a = base.clone();
-        a.hit("trae-cn", "acc1");
+        a.hit("trae-cn", "acc1", "一号");
         let mut b = base.clone();
-        b.hit("trae-cn", "acc2");
+        b.hit("trae-cn", "acc2", "二号");
 
         let active = crate::modules::gateway_live::snapshot(60)["kpi"]["active"]
             .as_u64()

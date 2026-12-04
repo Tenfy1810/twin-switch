@@ -7,9 +7,10 @@
 //!
 //! ```text
 //! 请求进 handle()   → start()        活跃 +1，登记条目（模型 / Key / 开始时刻）
+//! Trace::hit()      → set_upstream() 条目补上「路由到了哪个上游」
 //! 上游首字          → first_byte()   记「首字延迟」，活跃条目进入「输出中」
 //! 流式每批次        → note_output()  累加已收字节（给活跃条目做进度）
-//! Trace::finish()   → finish()       活跃 -1，把这条计入秒桶 / 分钟桶
+//! Trace::finish()   → finish()       活跃 -1，把这条计入秒桶 / 分钟桶 + 最近请求表
 //! 前端每秒          → snapshot(60)   读桶 → 聚合 → 渲染
 //! ```
 //!
@@ -22,7 +23,7 @@
 //! 3. **只报真数**：token 来自上游 usage（拿不到就是 0，不估）；已收字节是上游原始流长度，
 //!    不等于 token，界面上必须分开写。**不做**积分/金额折算（用户 2026-11-04 明确不要）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -36,6 +37,9 @@ const MIN_BUCKETS: usize = 60;
 const MAX_ACTIVE: usize = 32;
 /// 活跃条目最多活这么久（20 分钟）：兜底清扫，见 `snapshot`。
 const STALE_ACTIVE_MS: i64 = 20 * 60 * 1000;
+/// 「最近请求」表留多少条明细。为什么只在内存留：这是实时监控的补充视图，
+/// 事后对账去翻 `gateway-metrics.jsonl`（那里全量、带完整错误原文）。
+const MAX_RECENT: usize = 30;
 
 /// 一个时间桶的累计值。
 #[derive(Default, Clone)]
@@ -86,16 +90,41 @@ struct Active {
     model: String,
     scope: String,
     key_id: Option<String>,
+    /// 落到的上游池 key（`qoder:xxx` 等）。`set_upstream` 之后才有，空 = 还没选到号。
+    upstream: String,
+    /// 上游显示名（`PoolEntry::label`）。空 = 没拿到显示名，界面回退池 key。
+    upstream_label: String,
     started_ms: i64,
     first_byte_ms: Option<i64>,
     /// 已收上游原始字节（含 SSE / JSON 协议开销，**不是 token**）。
     got_bytes: u64,
 }
 
+/// 一条已经收尾的请求（快照里 `recent` 数组的行，给面板「最近请求」表）。
+struct Recent {
+    ts_ms: i64,
+    model: String,
+    scope: String,
+    /// 显示名优先，没有就回退池 key —— 推好之后界面拿来即用，不再各自回退一遍。
+    upstream: String,
+    ok: bool,
+    /// 被中断（客户端点了停止 / 守卫兜底）：不算失败，也没有 token。
+    aborted: bool,
+    /// 失败原因摘要（已压平、300 字内）。成功 / 中断时为空。
+    error: String,
+    ttft_ms: Option<i64>,
+    total_ms: i64,
+    /// `None` = 上游没给这项统计（不许拿 0 冒充）。
+    prompt: Option<i64>,
+    completion: Option<i64>,
+}
+
 struct State {
     sec: Vec<Bucket>,
     min: Vec<Bucket>,
     active: Vec<Active>,
+    /// 最近收尾的请求（尾部进、快照里倒序输出 → 最新在上）。
+    recent: VecDeque<Recent>,
     /// Key 名字缓存：`key_id → (name, 刷新时刻 ms)`。避免每秒读一次 keys 文件。
     names: HashMap<String, (String, i64)>,
 }
@@ -107,6 +136,7 @@ fn state() -> &'static Mutex<State> {
             sec: (0..SEC_BUCKETS).map(|_| Bucket::new()).collect(),
             min: (0..MIN_BUCKETS).map(|_| Bucket::new()).collect(),
             active: Vec::new(),
+            recent: VecDeque::new(),
             names: HashMap::new(),
         })
     })
@@ -144,6 +174,8 @@ pub fn start(model: &str, scope: &str, key_id: Option<&str>) -> u64 {
         model: model.to_string(),
         scope: scope.to_string(),
         key_id: key_id.map(str::to_string),
+        upstream: String::new(),
+        upstream_label: String::new(),
         started_ms: now_ms(),
         first_byte_ms: None,
         got_bytes: 0,
@@ -176,6 +208,41 @@ pub fn set_key(id: u64, key_id: Option<&str>) {
     }
 }
 
+/// 补上最终路由到的上游（`Trace::hit` 里才知道：池 key + 显示名）。
+///
+/// 换号重试时每个候选拿一份克隆各 `hit` 一次，后写的覆盖先写的 —— 条目上留下的
+/// 恰好是「当前正在试 / 最终成功」的那个号，正是界面要显示的。
+pub fn set_upstream(id: u64, key: &str, label: &str) {
+    if id == 0 || key.is_empty() {
+        return;
+    }
+    let mut st = lock();
+    if let Some(a) = st.active.iter_mut().find(|a| a.id == id) {
+        a.upstream = key.to_string();
+        a.upstream_label = label.to_string();
+    }
+}
+
+/// 上游的显示串：收尾时明确传入的 label 优先，其次条目里存的显示名，
+/// 最后回退池 key —— 界面上不许出现空上游，但**不许编造**没有的显示名。
+fn upstream_display(hit_label: &str, entry_label: &str, entry_key: &str) -> String {
+    if !hit_label.is_empty() {
+        hit_label.to_string()
+    } else if !entry_label.is_empty() {
+        entry_label.to_string()
+    } else {
+        entry_key.to_string()
+    }
+}
+
+/// 往「最近请求」表里压一条（满了丢最老的）。
+fn push_recent(st: &mut State, r: Recent) {
+    st.recent.push_back(r);
+    if st.recent.len() > MAX_RECENT {
+        st.recent.pop_front();
+    }
+}
+
 /// 记首字时刻（只记第一次）。
 pub fn first_byte(id: u64) {
     if id == 0 {
@@ -203,7 +270,10 @@ pub fn note_output(id: u64, bytes: usize) {
     }
 }
 
-/// 收尾：从活跃里摘掉，并计入秒桶 / 分钟桶。**幂等**。
+/// 收尾：从活跃里摘掉、计入秒桶 / 分钟桶，并写进「最近请求」表。**幂等**。
+///
+/// `upstream_label` / `total_ms` / `err` 只喂最近表：条目上没有失败原因，而总耗时以
+/// `Trace` 记的为准（条目的开始时刻比 `Trace::new` 晚几微秒，两边各算各的会对不上账）。
 #[allow(clippy::too_many_arguments)]
 pub fn finish(
     id: u64,
@@ -212,6 +282,9 @@ pub fn finish(
     completion: Option<i64>,
     ttft_ms: Option<i64>,
     queued: bool,
+    upstream_label: &str,
+    total_ms: i64,
+    err: &str,
 ) {
     if id == 0 {
         return;
@@ -219,6 +292,9 @@ pub fn finish(
     let now = now_ms();
     let sec = now / 1000;
     let min = sec / 60;
+    // 原始值先留给最近表（None = 上游没给，不许冒充 0）；桶里才归零参与聚合。
+    let raw_prompt = prompt;
+    let raw_completion = completion;
     let prompt = prompt.unwrap_or(0).max(0);
     let completion = completion.unwrap_or(0).max(0);
 
@@ -228,6 +304,22 @@ pub fn finish(
         return;
     };
     let a = st.active.remove(pos);
+    push_recent(
+        &mut st,
+        Recent {
+            ts_ms: now,
+            model: a.model.clone(),
+            scope: a.scope.clone(),
+            upstream: upstream_display(upstream_label, &a.upstream_label, &a.upstream),
+            ok,
+            aborted: false,
+            error: err.to_string(),
+            ttft_ms,
+            total_ms,
+            prompt: raw_prompt,
+            completion: raw_completion,
+        },
+    );
     let key_id = a.key_id.clone();
 
     let add = |b: &mut Bucket, slot: i64| {
@@ -265,7 +357,9 @@ pub fn finish(
 }
 
 /// 没走 `finish` 就丢掉的请求（提前 return / 客户端停止 / panic）：从活跃里摘掉，
-/// **不计入请求数与失败率**，但会在秒桶 / 分钟桶里记一次「中断」。
+/// **不计入请求数与失败率**，但会在秒桶 / 分钟桶里记一次「中断」，
+/// 并在「最近请求」表里留一行（aborted）—— 用户看到自己的请求出现在表里才知道
+/// 「监控看见了它，是被停掉的，所以没有 token」。
 ///
 /// 为什么不计入统计：这条请求没有结果也没有用量，计进去会把「失败率」和「tok/s」都污染。
 /// 为什么还要记 `aborted`：用户点了「停止」之后如果面板一片 0，看起来就像统计坏了
@@ -282,7 +376,24 @@ pub fn abandon(id: u64) {
         // 已经 `finish` 过（或被清扫掉）：不重复记。
         return;
     };
-    st.active.remove(pos);
+    let a = st.active.remove(pos);
+    // token / 失败原因都没有：留 None / 空，不编。
+    push_recent(
+        &mut st,
+        Recent {
+            ts_ms: now,
+            model: a.model.clone(),
+            scope: a.scope.clone(),
+            upstream: upstream_display("", &a.upstream_label, &a.upstream),
+            ok: false,
+            aborted: true,
+            error: String::new(),
+            ttft_ms: a.first_byte_ms.map(|t| (t - a.started_ms).max(0)),
+            total_ms: (now - a.started_ms).max(0),
+            prompt: None,
+            completion: None,
+        },
+    );
     let slot_s = bslot(sec, SEC_BUCKETS);
     st.sec[slot_s].at(sec).aborted += 1;
     let slot_m = bslot(min, MIN_BUCKETS);
@@ -327,6 +438,7 @@ pub fn snapshot(window_secs: u64) -> Value {
     // ⓪ 清扫卡死的条目：万一某条请求既没 `finish` 也没 `abandon`（提前 return、panic），
     //    它会永远挂在「正在跑」里。20 分钟远超任何正常流（Trae 的读超时上限是 15 分钟），
     //    过期的直接摘掉 —— 监控数据宁可不完整，也不能显示假的「正在跑」。
+    //    被清扫的也不进「最近请求」表：它没有任何结果，写了也是编的。
     st.active
         .retain(|a| now - a.started_ms < STALE_ACTIVE_MS);
 
@@ -384,6 +496,8 @@ pub fn snapshot(window_secs: u64) -> Value {
             json!({
                 "model": a.model,
                 "scope": a.scope,
+                // 显示名优先，没有显示名回退池 key；两个都空（还没选到号）就给空串
+                "upstream": if a.upstream_label.is_empty() { a.upstream.clone() } else { a.upstream_label.clone() },
                 "key": a.key_id.as_deref().and_then(|k| names.get(k).cloned()).unwrap_or_default(),
                 "elapsedMs": elapsed,
                 "ttftMs": ttft,
@@ -437,6 +551,29 @@ pub fn snapshot(window_secs: u64) -> Value {
             "failed": p.failed,
         })).collect::<Vec<_>>(),
         "active": active,
+        // 最近收尾的请求明细（最新在上，内存里最多 30 条）：「正在跑」只看得到进行中的，
+        // 一旦收尾就从活跃里消失，只剩桶里的计数 —— 用户想知道「刚才那条路由到了哪个号」
+        // 就没处看了（2026-12-04），所以留这份明细。
+        "recent": st
+            .recent
+            .iter()
+            .rev()
+            .map(|r| {
+                json!({
+                    "ts": r.ts_ms,
+                    "model": r.model,
+                    "scope": r.scope,
+                    "upstream": r.upstream,
+                    "ok": r.ok,
+                    "aborted": r.aborted,
+                    "error": if r.error.is_empty() { Value::Null } else { json!(r.error) },
+                    "ttftMs": r.ttft_ms,
+                    "totalMs": r.total_ms,
+                    "promptTokens": r.prompt,
+                    "completionTokens": r.completion,
+                })
+            })
+            .collect::<Vec<_>>(),
         "keys": keys,
         "alerts": alerts(&kpi, &keys, &tot, win),
         "sampledAt": now,
@@ -660,7 +797,7 @@ mod tests {
         let id = start("m1", "trae-cn", Some("k1"));
         first_byte(id);
         note_output(id, 1024);
-        finish(id, true, Some(100), Some(10), Some(300), false);
+        finish(id, true, Some(100), Some(10), Some(300), false, "", 1200, "");
 
         let s = snapshot(60);
         assert_eq!(s["kpi"]["requests"].as_u64().unwrap() - before_req, 1);
@@ -684,8 +821,8 @@ mod tests {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["requests"].as_u64().unwrap();
         let id = start("m2", "wb", None);
-        finish(id, true, Some(1), Some(1), None, false);
-        finish(id, true, Some(1), Some(1), None, false);
+        finish(id, true, Some(1), Some(1), None, false, "", 800, "");
+        finish(id, true, Some(1), Some(1), None, false, "", 800, "");
         assert_eq!(
             snapshot(60)["kpi"]["requests"].as_u64().unwrap() - before,
             1,
@@ -757,7 +894,7 @@ mod tests {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["requests"].as_u64().unwrap();
         let id = start("m5", "trae-cn", None);
-        finish(id, false, None, None, None, false);
+        finish(id, false, None, None, None, false, "", 500, "boom");
         // 窗口内样本不足（< 5 条）时不该有失败率告警
         if snapshot(60)["kpi"]["requests"].as_u64().unwrap() - before < 5 {
             assert!(!alert_kinds().contains(&"fail_rate".to_string()));
@@ -765,7 +902,7 @@ mod tests {
 
         for _ in 0..5 {
             let id = start("m5", "trae-cn", None);
-            finish(id, false, None, None, None, false);
+            finish(id, false, None, None, None, false, "", 500, "boom");
         }
         assert!(
             alert_kinds().contains(&"fail_rate".to_string()),
@@ -779,7 +916,7 @@ mod tests {
     fn queued_is_its_own_alert() {
         let _g = tlock();
         let id = start("m6", "trae-cn", None);
-        finish(id, true, Some(1), Some(1), None, true);
+        finish(id, true, Some(1), Some(1), None, true, "", 900, "");
         let kinds = alert_kinds();
         assert!(kinds.contains(&"queued".to_string()), "{kinds:?}");
     }
@@ -808,7 +945,7 @@ mod tests {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["aborted"].as_u64().unwrap();
         let id = start("m11", "trae-cn", None);
-        finish(id, true, Some(1), Some(1), None, false);
+        finish(id, true, Some(1), Some(1), None, false, "", 800, "");
         abandon(id);
         assert_eq!(snapshot(60)["kpi"]["aborted"].as_u64().unwrap(), before);
     }
@@ -844,11 +981,76 @@ mod tests {
         let _g = tlock();
         let before = snapshot(60)["kpi"]["requests"].as_u64().unwrap() as f64;
         let id = start("m7", "trae-cn", None);
-        finish(id, true, Some(600), Some(60), None, false);
+        finish(id, true, Some(600), Some(60), None, false, "", 1500, "");
         let s = snapshot(60);
         let req = s["kpi"]["requests"].as_u64().unwrap() as f64;
         assert!((req - before) >= 1.0);
         // rpm = requests * 60 / 60 = requests
         assert!((s["kpi"]["rpm"].as_f64().unwrap() - req).abs() < 0.001);
+    }
+
+    /// 「最近请求」要能看到每个请求最后路由到了哪个上游（2026-12-04 用户需求）。
+    #[test]
+    fn recent_keeps_finished_row_with_upstream() {
+        let _g = tlock();
+        let id = start("m-recent-1", "trae-cn", None);
+        set_upstream(id, "trae:acc9", "Trae 九号");
+        finish(id, true, Some(7), Some(3), Some(120), false, "Trae 九号", 900, "");
+
+        let snap = snapshot(60);
+        let arr = snap["recent"].as_array().unwrap();
+        let row = arr
+            .iter()
+            .find(|v| v["model"] == json!("m-recent-1"))
+            .expect("最近表里应当有这条");
+        assert_eq!(row["upstream"], json!("Trae 九号"));
+        assert_eq!(row["ok"], json!(true));
+        assert_eq!(row["aborted"], json!(false));
+        assert_eq!(row["promptTokens"], json!(7));
+        assert_eq!(row["completionTokens"], json!(3));
+        assert_eq!(row["totalMs"], json!(900));
+        assert_eq!(row["ttftMs"], json!(120));
+        // 桶里只存归零后的值，None 会变 0；最近表必须保住「上游没给」这个事实。
+        let id2 = start("m-recent-2", "trae-cn", None);
+        finish(id2, true, None, None, None, false, "", 100, "");
+        let snap2 = snapshot(60);
+        let arr2 = snap2["recent"].as_array().unwrap();
+        let row2 = arr2
+            .iter()
+            .find(|v| v["model"] == json!("m-recent-2"))
+            .unwrap();
+        assert_eq!(row2["promptTokens"], json!(null));
+    }
+
+    /// 中断也留一行（aborted），且没有显示名时上游回退池 key —— 界面上不许空着。
+    #[test]
+    fn recent_aborted_row_falls_back_to_pool_key() {
+        let _g = tlock();
+        let id = start("m-recent-3", "qoder", None);
+        set_upstream(id, "qoder:acc2", "");
+        abandon(id);
+        let snap = snapshot(60);
+        let arr = snap["recent"].as_array().unwrap();
+        let row = arr
+            .iter()
+            .find(|v| v["model"] == json!("m-recent-3"))
+            .expect("中断的也应当出现在最近表");
+        assert_eq!(row["aborted"], json!(true));
+        assert_eq!(row["ok"], json!(false));
+        assert_eq!(row["upstream"], json!("qoder:acc2"), "没有显示名回退池 key");
+        assert_eq!(row["promptTokens"], json!(null), "中断没有 token，不许编");
+        assert_eq!(row["error"], json!(null));
+    }
+
+    /// 环形缓冲：超过 30 条丢最老的，快照不会无限膨胀。
+    #[test]
+    fn recent_is_bounded() {
+        let _g = tlock();
+        for _ in 0..(MAX_RECENT + 5) {
+            let id = start("m-ring", "trae-cn", None);
+            finish(id, true, None, None, None, false, "", 10, "");
+        }
+        let n = snapshot(60)["recent"].as_array().unwrap().len();
+        assert!(n <= MAX_RECENT, "最近表应当有上限，实际 {n} 条");
     }
 }

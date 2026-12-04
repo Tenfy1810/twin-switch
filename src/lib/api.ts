@@ -3133,6 +3133,8 @@ export interface GatewayLiveActive {
   model: string;
   scope: string;
   key: string;
+  /** 路由到的上游显示名（没有显示名时是池 key；还没选到号时是空串）。 */
+  upstream: string;
   elapsedMs: number;
   ttftMs: number | null;
   /** `waiting` = 还没吐首字；`streaming` = 已经在输出。 */
@@ -3157,10 +3159,31 @@ export interface GatewayLiveAlert {
   hint: string;
 }
 
+/** 最近收尾的请求（内存环形缓冲，最新在上，上限 30 条；重启即清空）。 */
+export interface GatewayLiveRecent {
+  /** 收尾时刻（毫秒），界面格式化成 HH:MM:SS。 */
+  ts: number;
+  model: string;
+  scope: string;
+  /** 路由到的上游显示名（没有显示名时是池 key；没选到号是空串）。 */
+  upstream: string;
+  ok: boolean;
+  /** 被中断（客户端停止 / 守卫兜底）：不算失败，也没有 token。 */
+  aborted: boolean;
+  /** 失败原因摘要；`null` = 没失败。 */
+  error: string | null;
+  ttftMs: number | null;
+  totalMs: number;
+  /** `null` = 上游没给这项统计，不是 0。 */
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
 export interface GatewayLiveSnapshot {
   kpi: GatewayLiveKpi;
   series: GatewayLivePoint[];
   active: GatewayLiveActive[];
+  recent: GatewayLiveRecent[];
   keys: GatewayLiveKeyRow[];
   alerts: GatewayLiveAlert[];
   sampledAt: number;

@@ -43,6 +43,11 @@ function secs(ms: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m${Math.round(s % 60)}s` : `${s.toFixed(1)}s`;
 }
 
+/** 收尾时刻 → HH:MM:SS（最近请求只关心「什么时候」，不关心日期）。 */
+function clock(ts: number): string {
+  return new Date(ts).toLocaleTimeString("zh-CN", { hour12: false });
+}
+
 /**
  * 积分共享 · 实时监控。
  *
@@ -51,6 +56,10 @@ function secs(ms: number): string {
  * 每秒向后台要一次**内存快照**（`gateway_live_stats`），不读磁盘、不查上游。
  * 后台在请求进 / 出两个点维护秒桶，所以这里的数字是**真账**：
  * token 来自上游 usage（拿不到就是 0，不估），`gotBytes` 是上游原始流长度。
+ *
+ * 「最近请求」表是内存环形缓冲（最近 30 条，重启即清空）：条目一旦收尾就从
+ * 「正在跑」里消失，只剩桶里的计数 —— 这张表把「刚才那条路由到了哪个上游」留住；
+ * 事后对账（要完整错误原文）去翻 `gateway-metrics.jsonl`。
  *
  * ## 刻意不显示的东西
  *
@@ -305,6 +314,9 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                       <div className="flex items-baseline justify-between gap-2 text-[11px]">
                         <span className="min-w-0 truncate">
                           {a.model}
+                          {a.upstream ? (
+                            <span className="font-medium"> · {a.upstream}</span>
+                          ) : null}
                           {a.key ? <span className="text-muted-foreground"> · {a.key}</span> : null}
                         </span>
                         <span className="shrink-0 font-mono text-muted-foreground">
@@ -379,6 +391,83 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                 只统计拿到上游 usage 的请求；被中断 / 失败的请求没有 usage，所以会出现「有请求、无 token」
               </p>
             </div>
+          </div>
+
+          {/* 最近收尾的请求明细：正在跑的条目一收尾就从上面消失，这里留住
+              「刚才那条路由到了哪个上游」（2026-12-04 用户需求）。 */}
+          <div className="mt-3 rounded-lg border border-border p-3">
+            <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>最近请求</span>
+              <span>最新在上 · 内存保留 30 条</span>
+            </div>
+            {(snap?.recent?.length ?? 0) === 0 ? (
+              <p className="py-2 text-[11px] text-muted-foreground">
+                还没有收尾的请求（被中断的也会留一行，不算失败）
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-[11px]">
+                  <thead>
+                    <tr className="border-b border-border text-left text-muted-foreground">
+                      <th className="py-1 pr-2 font-normal">时间</th>
+                      <th className="pr-2 font-normal">模型</th>
+                      <th className="pr-2 font-normal">上游</th>
+                      <th className="pr-2 text-right font-normal">耗时</th>
+                      <th className="pr-2 text-right font-normal">首字</th>
+                      <th className="pr-2 text-right font-normal">输入 / 输出 tok</th>
+                      <th className="font-normal">结果</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snap!.recent.map((r, i) => (
+                      <tr
+                        key={`${r.ts}-${i}`}
+                        className="border-b border-border/40 last:border-b-0"
+                      >
+                        <td className="py-1 pr-2 font-mono text-muted-foreground">{clock(r.ts)}</td>
+                        <td className="max-w-[200px] truncate pr-2" title={r.model}>
+                          {r.model}
+                        </td>
+                        <td className="max-w-[140px] truncate pr-2" title={r.upstream || undefined}>
+                          {r.upstream || "—"}
+                        </td>
+                        <td className="pr-2 text-right font-mono">{secs(r.totalMs)}</td>
+                        <td className="pr-2 text-right font-mono text-muted-foreground">
+                          {r.ttftMs == null ? "—" : secs(r.ttftMs)}
+                        </td>
+                        <td className="pr-2 text-right font-mono text-muted-foreground">
+                          {r.promptTokens == null ? "—" : fmt(r.promptTokens)} /{" "}
+                          {r.completionTokens == null ? "—" : fmt(r.completionTokens)}
+                        </td>
+                        <td className="max-w-[240px]">
+                          {r.aborted ? (
+                            <span className="inline-flex items-center rounded bg-muted px-1.5 text-[10px] text-muted-foreground">
+                              中断
+                            </span>
+                          ) : r.ok ? (
+                            <span className="inline-flex items-center rounded bg-emerald-600/10 px-1.5 text-[10px] text-emerald-700 dark:text-emerald-400">
+                              成功
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded bg-destructive/10 px-1.5 text-[10px] text-destructive">
+                              失败
+                            </span>
+                          )}
+                          {r.error && (
+                            <span
+                              className="ml-1.5 align-middle text-[10px] text-muted-foreground"
+                              title={r.error}
+                            >
+                              {r.error.length > 40 ? `${r.error.slice(0, 40)}…` : r.error}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </>
       )}
