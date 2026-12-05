@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * 发布新版：**带签名构建 → 生成 updater 清单 latest.json → 发布 Gitee Release 并上传资产**
- * （GitHub 过渡期仅同步清单）。
+ * 发布新版：**带签名构建 → 生成 updater 清单 latest.json → 发布 Gitee Release 并上传资产**。
  *
  * 一条命令覆盖整条链路：
  *
@@ -24,14 +23,11 @@
  * （本机 Git Credential Manager 里存着的那把私人令牌）。**不会写进任何文件。**
  * 令牌需要在 Gitee 上勾选 `projects` 权限（读写 Release / 附件）。
  *
- * ## 发布拓扑（GitHub → Gitee 迁移后的过渡形态）
+ * ## 发布拓扑
  *
  * - **Gitee 是唯一真相源**：安装包 + `.sig` + `latest.json` 全部发在 Gitee Release，
  *   `latest.json` 里的下载地址指向 Gitee 附件；
- * - **GitHub 过渡期 best-effort**：只把 `latest.json` 同步到 GitHub Release，
- *   老客户端仍会去 GitHub 查清单，但清单里的下载地址已指向 Gitee —— 下载不依赖
- *   GitHub 的网络可达性。同步失败只警告、不中断发布；
- * - `latest.json` 同时提交到 `main` 分支并 push 双 remote：Gitee 客户端的主端点
+ * - `latest.json` 同时提交到 `main` 分支并 push：Gitee 客户端的主端点
  *   走 raw 文件（`/raw/main/latest.json`），不吃 API 配额。
  *
  * ## 更新说明（notes）从哪来
@@ -55,11 +51,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// Gitee 是主发布源；GitHub 仅在过渡期同步清单。
 const GITEE_OWNER = "jianghuzhen";
 const GITEE_REPO = "twin-switch";
-const GH_OWNER = "Tenfy1810";
-const GH_REPO = "twin-switch";
 
 const argv = process.argv.slice(2);
 const hasFlag = (name) => argv.includes(`--${name}`);
@@ -393,66 +386,7 @@ async function verifyDownloadUrl(url) {
 }
 
 // ---------------------------------------------------------------------------
-// GitHub 过渡期清单同步（best-effort，失败只警告）
-// ---------------------------------------------------------------------------
-
-async function syncGitHubManifest(version, manifestPath) {
-  // ⚠️ 只认 GITHUB_TOKEN 环境变量，不走 git credential fill：
-  // 本机没存 GitHub 凭据时，credential fill 会让 GCM 弹 GitHub 登录窗口，
-  // 无人值守发版时莫名弹框很迷惑。没设环境变量就安静跳过（过渡期 best-effort）。
-  const token = process.env.GITHUB_TOKEN?.trim();
-  if (!token) {
-    warn("没有 GITHUB_TOKEN 环境变量，跳过 GitHub 清单同步（老客户端将暂时看不到新版，仅影响过渡期）");
-    return;
-  }
-  const tag = `v${version}`;
-  try {
-    let { status, body: release } = await api(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/tags/${tag}`);
-    if (status === 404) {
-      const created = await api(token, `/repos/${GH_OWNER}/${GH_REPO}/releases`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tag_name: tag, name: tag, body: `TwinSwitch ${tag}（见 Gitee）` }),
-      });
-      if (created.status >= 300) throw new Error(`创建 Release ${created.status}`);
-      release = created.body;
-    } else if (status >= 300) {
-      throw new Error(`查询 Release ${status}`);
-    }
-    const existing = (release.assets ?? []).find((a) => a.name === "latest.json");
-    if (existing) {
-      const del = await api(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/assets/${existing.id}`, { method: "DELETE" });
-      if (del.status >= 300) throw new Error(`删除旧 latest.json ${del.status}`);
-    }
-    const url = `https://uploads.github.com/repos/${GH_OWNER}/${GH_REPO}/releases/${release.id}/assets?name=latest.json`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { Authorization: `token ${token}`, "Content-Type": "application/json" },
-      body: readFileSync(manifestPath),
-    });
-    if (!res.ok) throw new Error(`上传 latest.json ${res.status} ${await res.text()}`);
-    log(`已同步 latest.json 到 GitHub Release ${tag}（下载地址指向 Gitee）`);
-  } catch (e) {
-    warn(`GitHub 清单同步失败（忽略，不影响 Gitee 发布）：${e?.message ?? e}`);
-  }
-}
-
-async function api(token, path, init = {}) {
-  const res = await fetch(`https://api.github.com${path}`, {
-    ...init,
-    headers: {
-      Authorization: `token ${token}`,
-      Accept: "application/vnd.github+json",
-      ...(init.headers ?? {}),
-    },
-  });
-  const text = await res.text();
-  const body = text ? JSON.parse(text) : null;
-  return { status: res.status, body };
-}
-
-// ---------------------------------------------------------------------------
-// latest.json 落库：提交到 main 并 push 双 remote（Gitee raw 主端点依赖它）
+// latest.json 落库：提交到 main 并 push（Gitee raw 主端点依赖它）
 // ---------------------------------------------------------------------------
 
 function gitSyncManifest(version, manifestPath) {
@@ -471,12 +405,6 @@ function gitSyncManifest(version, manifestPath) {
   }
   git(["push", "origin", "main"]);
   log("已 push origin（gitee）main");
-  try {
-    git(["push", "github", "main"]);
-    log("已 push github main");
-  } catch (e) {
-    warn(`push github 失败（忽略）：${e?.message ?? e}`);
-  }
   // tag 存在就一起推到 Gitee（Release API 创建 Release 不一定建 tag）。
   try {
     execFileSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/v${version}`], { cwd: ROOT, stdio: "pipe" });
@@ -519,10 +447,7 @@ async function main() {
   await uploadGiteeManifest(giteeToken, version, manifest.manifestPath);
   await verifyDownloadUrl(`${base}/${manifest.archive}`);
 
-  // 3) GitHub 过渡期只同步清单（老客户端查 GitHub、下载走 Gitee）。
-  await syncGitHubManifest(version, manifest.manifestPath);
-
-  // 4) latest.json 提交 main 并 push 双 remote（Gitee raw 主端点）。
+  // 3) latest.json 提交 main 并 push（Gitee raw 主端点）。
   gitSyncManifest(version, manifest.manifestPath);
 
   // 清理：bundle 目录里的 latest.json 是发布产物，不该留在工作区被误提交。
