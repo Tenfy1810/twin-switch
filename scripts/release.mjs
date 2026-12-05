@@ -33,6 +33,19 @@
  *   GitHub 的网络可达性。同步失败只警告、不中断发布；
  * - `latest.json` 同时提交到 `main` 分支并 push 双 remote：Gitee 客户端的主端点
  *   走 raw 文件（`/raw/main/latest.json`），不吃 API 配额。
+ *
+ * ## 更新说明（notes）从哪来
+ *
+ * 优先级：`--notes "..."` 参数 > `CHANGELOG.md` 里当前版本的章节 > 空串。
+ * 日常发版**不要**用 --notes 敲长文本，改在 CHANGELOG.md 顶部维护新版本章节：
+ *
+ *   ## v0.4.28
+ *   1.【新增】……
+ *   2.【优化】……
+ *
+ * 脚本按 `## <版本号>` 抓章节正文，整段写进 latest.json 的 notes 和 Gitee Release
+ * 的说明。格式约定：每条以 `序号.【类型】` 开头（类型：新增/优化/修复），这样
+ * 更新弹窗里能一眼看出每条改动的性质。
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -57,7 +70,9 @@ const flagValue = (name) => {
 
 const doBuild = !hasFlag("no-build");
 const doPublish = !hasFlag("no-publish");
-const notes = flagValue("notes") ?? "";
+// notes 延迟到 main() 里解析（要先知道版本号才能查 CHANGELOG.md 章节）。
+const flagNotes = flagValue("notes");
+let notes = "";
 
 const log = (...args) => console.log("[release]", ...args);
 const warn = (...args) => console.warn("[release] 警告：", ...args);
@@ -166,6 +181,37 @@ function locateArtifacts(version) {
     );
   }
   return { setup, sig, msi: existsSync(msi) ? msi : null };
+}
+
+// ---------------------------------------------------------------------------
+// 更新说明：CHANGELOG.md 按版本章节读取（--notes 优先级更高）
+// ---------------------------------------------------------------------------
+
+/**
+ * 从 CHANGELOG.md 抓当前版本的章节正文。
+ * 章节头兼容 `## v0.4.27` / `## 0.4.27` / `## [v0.4.27]`；
+ * 正文 = 章节头之后到下一个 `#` 标题行（或文件尾）。
+ * ⚠️ 不能用前瞻 `\s*$` 之类来定正文边界——它会把章节头后的空行当成正文结束。
+ */
+function changelogNotes(version) {
+  const file = join(ROOT, "CHANGELOG.md");
+  if (!existsSync(file)) return "";
+  const text = readFileSync(file, "utf8");
+  const esc = version.replace(/\./g, "\\.");
+  const head = new RegExp(`^#{1,3}\\s+\\[?v?${esc}\\]?[^\\n]*$`, "m").exec(text);
+  if (!head) return "";
+  const start = head.index + head[0].length;
+  const next = text.indexOf("\n#", start);
+  return text.slice(start, next === -1 ? text.length : next).trim();
+}
+
+/** 解析 notes 并打印来源，解析不到就提醒（notes 为空时更新弹窗里没有说明）。 */
+function resolveNotes(version) {
+  notes = flagNotes ?? changelogNotes(version);
+  if (flagNotes) log("更新说明来源：--notes 参数");
+  else if (notes) log("更新说明来源：CHANGELOG.md");
+  else log("更新说明：CHANGELOG.md 里没有本版本章节且未传 --notes，latest.json 的 notes 将为空");
+  return notes;
 }
 
 // ---------------------------------------------------------------------------
@@ -327,8 +373,7 @@ async function publishToGitee(version, { setup, sig }) {
   return base;
 }
 
-/** 把 latest.json 也传到 Gitee Release。 */
-async function uploadGiteeManifest(token, version, manifestPath) {
+/** 把 latest.json 也传到 Gitee Release。 */async function uploadGiteeManifest(token, version, manifestPath) {
   const tag = `v${version}`;
   const repoPath = `/repos/${GITEE_OWNER}/${GITEE_REPO}`;
   const rel = await giteeApi(token, `${repoPath}/releases/tags/${tag}`);
@@ -444,6 +489,7 @@ function gitSyncManifest(version, manifestPath) {
 async function main() {
   const version = readVersion();
   assertVersionsAgree(version);
+  resolveNotes(version);
   mkdirSync(join(ROOT, "target"), { recursive: true });
 
   if (doBuild) {
