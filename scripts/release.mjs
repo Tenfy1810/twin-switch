@@ -397,9 +397,12 @@ async function verifyDownloadUrl(url) {
 // ---------------------------------------------------------------------------
 
 async function syncGitHubManifest(version, manifestPath) {
-  const token = resolveToken("GITHUB_TOKEN", "github.com", "GitHub", false);
+  // ⚠️ 只认 GITHUB_TOKEN 环境变量，不走 git credential fill：
+  // 本机没存 GitHub 凭据时，credential fill 会让 GCM 弹 GitHub 登录窗口，
+  // 无人值守发版时莫名弹框很迷惑。没设环境变量就安静跳过（过渡期 best-effort）。
+  const token = process.env.GITHUB_TOKEN?.trim();
   if (!token) {
-    warn("没有 GitHub 令牌，跳过 GitHub 清单同步（老客户端将暂时看不到新版，仅影响过渡期）");
+    warn("没有 GITHUB_TOKEN 环境变量，跳过 GitHub 清单同步（老客户端将暂时看不到新版，仅影响过渡期）");
     return;
   }
   const tag = `v${version}`;
