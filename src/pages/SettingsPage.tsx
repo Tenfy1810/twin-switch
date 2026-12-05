@@ -14,6 +14,7 @@ import {
   Save,
   ScrollText,
   ShieldAlert,
+  StretchHorizontal,
   Trash2,
   Wand2,
 } from "lucide-react";
@@ -34,6 +35,8 @@ import { QoderMachineCard } from "@/components/qoder-machine-card";
 import { QinglongCard } from "@/components/qinglong-card";
 import { PillTabs } from "@/components/pill-tabs";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { useLayoutStore } from "@/lib/layout-store";
 import * as api from "@/lib/api";
 import {
   KEEP_COUNT_CAP,
@@ -84,6 +87,7 @@ const SETTING_TABS = [
   { id: "backup", label: "备份" },
   { id: "qinglong", label: "青龙面板" },
   { id: "diagnostics", label: "诊断" },
+  { id: "interface", label: "界面" },
 ] as const;
 
 type SettingTab = (typeof SETTING_TABS)[number]["id"];
@@ -455,7 +459,7 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col gap-4 px-4 py-6">
+    <div className="page-shell mx-auto flex min-h-full w-full max-w-4xl flex-col gap-4 px-4 py-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">设置</h1>
         {/* `min-h` + `line-clamp-2`：把描述锁在两行高，下面的药丸不会因为文案换行而上下跳 */}
@@ -467,7 +471,11 @@ export default function SettingsPage() {
 
       <PillTabs items={SETTING_TABS} value={tab} onChange={setTab} ariaLabel="设置分区" />
 
-      {loading ? (
+      {tab === "interface" ? (
+        /* 界面偏好是纯前端设置（落 localStorage），不依赖 settings.json，
+            放在加载态 ternary 之前 —— 后端设置读不读得到都立即可用。 */
+        <InterfaceCard />
+      ) : loading ? (
         <Card>
           <CardHeader>
             <Skeleton className="h-5 w-40" />
@@ -1623,6 +1631,35 @@ export default function SettingsPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** 「界面」分区：纯前端布局偏好（落 localStorage，见 lib/layout-store.ts）。 */
+function InterfaceCard() {
+  const fullWidth = useLayoutStore((s) => s.fullWidth);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <StretchHorizontal className="size-4" />
+          页面宽度
+        </CardTitle>
+        <CardDescription>
+          控制各页面内容区是否占满窗口宽度。<strong className="text-foreground">默认限宽</strong>
+          （宽屏下内容居中、行长舒服）；表格类页面（会话记录、实时监控等）在宽屏上占满会更从容。
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <label className="flex items-center gap-3">
+          <Switch
+            checked={fullWidth}
+            onCheckedChange={(v) => useLayoutStore.getState().setFullWidth(v)}
+            aria-label="占满宽度"
+          />
+          <span className="text-sm">占满宽度（作用于所有页面）</span>
+        </label>
+      </CardContent>
+    </Card>
   );
 }
 

@@ -35,7 +35,7 @@ export default function GatewayLivePage() {
   }, [load]);
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4 px-6 py-6">
+    <div className="page-shell mx-auto flex max-w-5xl flex-col gap-4 px-6 py-6">
       {/* 页头骨架与「积分共享」逐像素一致：标题行 h-8 → 描述 min-h-8（最多两行）→ 分段切换。
           三段的高度都是固定的，所以切换条在两页的 y 坐标相同；改动这里请同步另一页。 */}
       <header className="flex flex-col gap-2">

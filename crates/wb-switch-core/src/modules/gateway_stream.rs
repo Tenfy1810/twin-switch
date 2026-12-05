@@ -1891,7 +1891,7 @@ mod live_stream_tests {
         let before = crate::modules::gateway_live::snapshot(60)["kpi"]["active"]
             .as_u64()
             .unwrap();
-        let id = crate::modules::gateway_live::start("m-drop", "trae-cn", None, "", "");
+        let id = crate::modules::gateway_live::start("m-drop", "trae-cn", None);
         {
             let (_tx, rx) = tokio::sync::mpsc::channel(4);
             let body = RxStream { rx, live_id: id };

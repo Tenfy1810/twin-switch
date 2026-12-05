@@ -1319,7 +1319,7 @@ export default function TraeRecordsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6">
+    <div className="page-shell mx-auto w-full max-w-6xl space-y-4 px-4 py-6">
       {/*
         顶部与 WorkBuddy 会话记录页**同一套骨架**（用户要求两边风格统一，以 WB 为准）：
         Card 包住「图标 + 标题 + 描述」，右侧一列放按钮组与读取时间。

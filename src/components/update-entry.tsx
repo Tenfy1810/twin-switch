@@ -239,7 +239,7 @@ function UpdateDialog({
           ) : null}
 
           <p className="text-xs text-muted-foreground">
-            更新包来自 GitHub Releases，安装前会校验签名；签名不符的包会被拒绝。
+            更新包来自 Gitee Releases，安装前会校验签名；签名不符的包会被拒绝。
           </p>
         </div>
 

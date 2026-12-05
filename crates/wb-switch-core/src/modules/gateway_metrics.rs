@@ -18,6 +18,7 @@
 //! | `cachedTokens` | 上下文缓存命中数；`null` = 上游根本没给这项统计（如 Trae 渠道） |
 //! | `msgs` / `tools` / `chars` / `folded` | 请求体规模 + 折叠掉的历史工具结果条数 |
 //! | `paired` | 配对整形修掉的条数（悬空工具结果 / 孤儿调用批次 / 邻接挪动） |
+//! | `ua` | 下游客户端 User-Agent 原文 —— 识别「哪个客户端在打网关」的主要信号 |
 //!
 //! ⚠️ 纪律：`ok:false` 的行必须带 `error` 原文；用量没拿到就写 `null`。
 //! 「空」和「失败」不许长得一样，这条在日志里同样成立。
@@ -86,6 +87,10 @@ pub struct Trace {
     pub title: String,
     /// 客户端模式特征（`trae-agent` / `chat` 等，`chat()` 在入口推断）。
     pub mode: String,
+    /// 客户端 User-Agent（请求头原样，下游识别的主要信号；没有就空串）。
+    pub ua: String,
+    /// 识别出的下游客户端名（`classify_downstream`：trae / codebuddy / …）。
+    pub client: String,
     /// 实时监控里的活跃条目 id（0 = 没登记）。
     ///
     /// 在 [`Trace::new`] 里登记（那时还不知道 scope / 账号，key 也没定），
@@ -111,7 +116,7 @@ impl Trace {
         // 每个克隆的 `live_id` 都是 0 ⇒ **每个克隆都新登记一条**，而只有最后成功的
         // 那条会 `finish`。于是「正在跑」只增不减（用户 2026-11-04：手动停了任务，
         // 面板还显示在跑）。现在按 Trace 实例登记，克隆自带同一个 id，天然只算一条。
-        let live_id = crate::modules::gateway_live::start(model, "", None, "", "");
+        let live_id = crate::modules::gateway_live::start(model, "", None);
         Self {
             model: model.to_string(),
             scope: String::new(),
@@ -137,6 +142,8 @@ impl Trace {
             key_id: None,
             title: String::new(),
             mode: String::new(),
+            ua: String::new(),
+            client: String::new(),
             live_id,
             logged: false,
         }
@@ -157,11 +164,13 @@ impl Trace {
         crate::modules::gateway_live::set_upstream(self.live_id, account, label);
     }
 
-    /// 补会话标题与客户端模式（请求体解析后调用；下游画像，与上游路由无关）。
+    /// 补会话标题与客户端模式（请求体解析后调用，进 jsonl 事后账本）。
+    ///
+    /// 实时监控的「正在跑 / 最近请求」不再展示这两列（2026-12-05 用户要求移除，
+    /// 等下游识别方案定型后再换准确信号），所以只落 Trace 字段。
     pub fn set_downstream(&mut self, title: &str, mode: &str) {
         self.title = title.to_string();
         self.mode = mode.to_string();
-        crate::modules::gateway_live::set_downstream(self.live_id, title, mode);
     }
 
     pub fn note_failover(&mut self) {
@@ -251,6 +260,10 @@ impl Trace {
             // 下游画像：会话标题（首条 user 前 60 字）+ 客户端模式。空串输出 null。
             "title": if self.title.is_empty() { Value::Null } else { json!(self.title) },
             "mode": if self.mode.is_empty() { Value::Null } else { json!(self.mode) },
+            // 下游识别：客户端 User-Agent 原样入账，供「UA → 客户端名」映射取样。
+            "ua": if self.ua.is_empty() { Value::Null } else { json!(self.ua) },
+            // 识别出的客户端名（classify_downstream）；识别不出时是 UA 首个 token。
+            "client": if self.client.is_empty() { Value::Null } else { json!(self.client) },
             "stream": self.stream,
             "ok": ok,
             "status": status,

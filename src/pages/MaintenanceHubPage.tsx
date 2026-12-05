@@ -5,7 +5,7 @@ import { HubCard } from "@/components/hub-card";
 /** 「数据迁移及维护」分组首页：两个迁移方向 + 三家清理。 */
 export default function MaintenanceHubPage() {
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col gap-5 px-4 py-6">
+    <div className="page-shell mx-auto flex min-h-full w-full max-w-6xl flex-col gap-5 px-4 py-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">数据迁移及维护</h1>
         <p className="mt-1 text-sm text-muted-foreground">

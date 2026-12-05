@@ -513,7 +513,7 @@ export default function QoderSessionsPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4 px-6 py-6">
+    <div className="page-shell mx-auto flex max-w-6xl flex-col gap-4 px-6 py-6">
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-start justify-between gap-3">

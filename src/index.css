@@ -175,3 +175,10 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* 「设置 → 界面 → 占满宽度」开启后放开页面容器限宽。
+   各页容器挂 .page-shell 类、保留自己的 max-w-*（Tailwind 工具类限宽），
+   这条规则用 !important 压过它们，避免逐页在 React 里拼条件 className。 */
+html.page-full .page-shell {
+  max-width: none !important;
+}

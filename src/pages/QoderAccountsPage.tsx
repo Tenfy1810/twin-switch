@@ -540,7 +540,7 @@ export default function QoderAccountsPage() {
   // ---------------------------------------------------------------- 渲染
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-5 px-6 py-6">
+    <div className="page-shell mx-auto flex max-w-6xl flex-col gap-5 px-6 py-6">
       <header>
         <h1 className="text-xl font-semibold">Qoder 账号管理</h1>
         <p className="mt-1 text-xs text-muted-foreground">

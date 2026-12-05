@@ -999,7 +999,7 @@ export default function GatewayPage() {
   }, []);
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4 px-6 py-6">
+    <div className="page-shell mx-auto flex max-w-5xl flex-col gap-4 px-6 py-6">
       {/* 页头骨架（与「实时监控」逐像素一致，别单方面改）：
           ① 标题行 h-8（右上角控件同高）
           ② 描述 min-h-8 + line-clamp-2 —— 固定两行高，文案长短不再影响下方控件

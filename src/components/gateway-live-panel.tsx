@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, Info, Radio } from "lucide-react";
 import {
   Area,
@@ -259,7 +259,7 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                 <YAxis
                   yAxisId="in"
                   tick={{ fontSize: 10 }}
-                  stroke="hsl(var(--muted-foreground))"
+                  stroke={C_IN}
                   tickFormatter={(v: number) => fmt(v)}
                   width={44}
                 />
@@ -267,14 +267,15 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                   yAxisId="out"
                   orientation="right"
                   tick={{ fontSize: 10 }}
-                  stroke="hsl(var(--muted-foreground))"
+                  stroke={C_OUT}
                   tickFormatter={(v: number) => fmt(v)}
                   width={40}
                 />
                 <Tooltip
+                  labelFormatter={(l) => `${l} 前`}
+                  labelStyle={{ fontSize: 11, color: "#000000" }}
                   contentStyle={{ fontSize: 11, borderRadius: 8 }}
                   formatter={(v: number, n: string) => [fmt(v), n === "inTok" ? "输入 tok" : "输出 tok"]}
-                  labelFormatter={(l) => `${l} 前`}
                 />
                 <Area
                   yAxisId="in"
@@ -322,52 +323,78 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                 <span>正在跑</span>
                 <span>{snap?.active?.length ?? 0} 条</span>
               </div>
-              {(snap?.active?.length ?? 0) === 0 ? (
-                <p className="py-2 text-[11px] text-muted-foreground">没有进行中的请求</p>
-              ) : (
-                <div className="space-y-2">
-                  {snap!.active.slice(0, 6).map((a, i) => (
-                    <div key={`${a.model}-${i}`}>
-                      <div className="flex items-baseline justify-between gap-2 text-[11px]">
-                        <span className="min-w-0 truncate">
-                          {a.model}
-                          {a.upstream ? (
-                            <span className="font-medium"> · {a.upstream}</span>
-                          ) : null}
-                          {a.key ? <span className="text-muted-foreground"> · {a.key}</span> : null}
-                        </span>
-                        <span className="shrink-0 font-mono text-muted-foreground">
-                          {secs(a.elapsedMs)}
-                        </span>
-                      </div>
-                      {(a.title || a.mode) && (
-                        <div className="mt-0.5 flex items-baseline gap-1.5 text-[10px] text-muted-foreground">
-                          {a.mode && (
-                            <span className="shrink-0 rounded bg-muted px-1 font-mono">{a.mode}</span>
-                          )}
-                          <span className="min-w-0 truncate" title={a.title || undefined}>
-                            {a.title || "（还没解析出会话标题）"}
-                          </span>
-                        </div>
-                      )}
-                      <div className="mt-1 flex items-center gap-2">
-                        <div className="h-[3px] flex-1 overflow-hidden rounded bg-muted">
-                          <div
-                            className={cn(
-                              "h-full rounded",
-                              a.phase === "streaming" ? "bg-emerald-600" : "bg-sky-600/60",
-                            )}
-                            style={{ width: `${activeWidth(a.gotBytes)}%` }}
-                          />
-                        </div>
-                        <span className="w-14 shrink-0 text-right font-mono text-[10px] text-muted-foreground">
-                          {a.phase === "streaming" ? bytes(a.gotBytes) : "等首字"}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <table className="w-full table-fixed text-[11px]">
+                <thead>
+                  <tr className="border-b border-border text-left text-muted-foreground">
+                    <th className="py-1 pr-2 font-normal">模型</th>
+                    <th className="w-[70px] pr-2 font-normal">请求端</th>
+                    <th className="w-[70px] pr-2 font-normal">响应端</th>
+                    <th className="w-[50px] pr-2 text-right font-normal">耗时</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(snap?.active?.length ?? 0) === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-2 text-muted-foreground">
+                        没有进行中的请求
+                      </td>
+                    </tr>
+                  ) : (
+                    snap!.active.slice(0, 6).map((a, i) => (
+                        <Fragment key={`${a.model}-${i}`}>
+                          <tr>
+                            <td className="max-w-[180px] truncate pr-2" title={a.model}>
+                              {a.model}
+                              {a.key ? (
+                                <span className="ml-1 text-[10px] text-muted-foreground">
+                                  · {a.key}
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="max-w-[90px] truncate pr-2">
+                              {a.client ? (
+                                <span className="rounded bg-sky-600/10 px-1 font-mono text-[10px] text-sky-700 dark:text-sky-400">
+                                  {a.client}
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                            <td className="max-w-[140px] truncate pr-2" title={a.upstream || undefined}>
+                              {a.upstream || "—"}
+                            </td>
+                            <td className="pr-2 text-right font-mono">{secs(a.elapsedMs)}</td>
+                          </tr>
+                          {/* 进度条独占第二行：问题展示在进度条前面（限宽截断），进度条不再横贯整行 */}
+                          <tr className="border-b border-border/40 last:border-b-0">
+                            <td colSpan={4} className="pb-2 pr-2">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="truncate text-[11px] text-muted-foreground"
+                                  title={a.question || undefined}
+                                >
+                                  {a.question || "—"}
+                                </span>
+                                <div className="h-[3px] min-w-[120px] flex-1 overflow-hidden rounded bg-muted">
+                                  <div
+                                    className={cn(
+                                      "h-full rounded",
+                                      a.phase === "streaming" ? "bg-emerald-600" : "bg-sky-600/60",
+                                    )}
+                                    style={{ width: `${activeWidth(a.gotBytes)}%` }}
+                                  />
+                                </div>
+                                <span className="w-14 shrink-0 text-right font-mono text-[10px] text-muted-foreground">
+                                  {a.phase === "streaming" ? bytes(a.gotBytes) : "等首字"}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        </Fragment>
+                    ))
+                  )}
+                </tbody>
+              </table>
               <p className="mt-2 text-[10px] text-muted-foreground">
                 「已收」是上游原始流字节（含协议），不等于 token；超过 20 分钟未收尾的条目会被自动清掉
               </p>
@@ -433,17 +460,21 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
               </p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-[11px]">
+                <table className="w-full min-w-[760px] table-fixed text-[11px]">
                   <thead>
                     <tr className="border-b border-border text-left text-muted-foreground">
-                      <th className="py-1 pr-2 font-normal">时间</th>
-                      <th className="pr-2 font-normal">模型</th>
-                      <th className="pr-2 font-normal">上游</th>
-                      <th className="pr-2 font-normal">会话 / 下游</th>
-                      <th className="pr-2 text-right font-normal">耗时</th>
-                      <th className="pr-2 text-right font-normal">首字</th>
-                      <th className="pr-2 text-right font-normal">输入 / 输出 tok</th>
-                      <th className="font-normal">结果</th>
+                      {/* 固定像素宽：全宽页面下百分比会把数字列拉散；问题列不设宽，吃掉剩余空间 */}
+                      <th className="w-[70px] py-1 pr-2 font-normal">时间</th>
+                      <th className="pr-2 font-normal">问题</th>
+                      <th className="w-[160px] pr-2 font-normal">模型</th>
+                      <th className="w-[70px] pr-2 font-normal">请求端</th>
+                      <th className="w-[70px] pr-2 font-normal">响应端</th>
+                      <th className="w-[50px] pr-2 text-right font-normal">耗时</th>
+                      <th className="w-[50px] pr-2 text-right font-normal">首字</th>
+                      <th className="w-[100px] pr-2 text-right font-normal">
+                        输入 / 输出 tok
+                      </th>
+                      <th className="w-[50px] font-normal">结果</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -453,28 +484,34 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                         className="border-b border-border/40 last:border-b-0"
                       >
                         <td className="py-1 pr-2 font-mono text-muted-foreground">{clock(r.ts)}</td>
+                        <td className="max-w-[200px] truncate pr-2" title={r.question || undefined}>
+                          {r.question || "—"}
+                        </td>
                         <td className="max-w-[200px] truncate pr-2" title={r.model}>
                           {r.model}
+                          {r.key ? (
+                            <span className="ml-1 text-[10px] text-muted-foreground">
+                              · {r.key}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="max-w-[110px] truncate pr-2">
+                          {r.client ? (
+                            <span className="rounded bg-sky-600/10 px-1 font-mono text-[10px] text-sky-700 dark:text-sky-400">
+                              {r.client}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
                         </td>
                         <td className="max-w-[140px] truncate pr-2" title={r.upstream || undefined}>
                           {r.upstream || "—"}
-                        </td>
-                        <td className="max-w-[180px] truncate pr-2">
-                          <span title={r.title || undefined}>{r.title || "—"}</span>
-                          <span className="block truncate text-[10px] text-muted-foreground">
-                            {[
-                              r.mode && <span key="m" className="font-mono">{r.mode}</span>,
-                              r.downstream,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ") || "—"}
-                          </span>
                         </td>
                         <td className="pr-2 text-right font-mono">{secs(r.totalMs)}</td>
                         <td className="pr-2 text-right font-mono text-muted-foreground">
                           {r.ttftMs == null ? "—" : secs(r.ttftMs)}
                         </td>
-                        <td className="pr-2 text-right font-mono text-muted-foreground">
+                        <td className="whitespace-nowrap pr-2 text-right font-mono text-muted-foreground">
                           {r.promptTokens == null ? "—" : fmt(r.promptTokens)} /{" "}
                           {r.completionTokens == null ? "—" : fmt(r.completionTokens)}
                         </td>

@@ -736,6 +736,22 @@ async fn cors(
     let wants_preflight = req.method() == axum::http::Method::OPTIONS;
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // 下游画像：UA 是区分「哪个客户端在打网关」最直接的信号，每条请求都记。
+    // 截断到 160 字符：个别客户端会在 UA 里塞超长 token，日志一行放不下。
+    let ua = req
+        .headers()
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(160).collect::<String>())
+        .unwrap_or_else(|| "-".into());
+    // UA 之外的第二信号：**请求头名字清单**（只记名字，值里全是凭据，绝不记）。
+    // 有的客户端 UA 是通用框架名（Trae 实测只有 `hertz`），但自定义头会暴露身份。
+    let hdrs = req
+        .headers()
+        .keys()
+        .map(|k| k.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
     let mut res = if wants_preflight {
         axum::http::Response::builder()
             .status(axum::http::StatusCode::OK)
@@ -748,11 +764,13 @@ async fn cors(
     {
         let status = res.status().as_u16();
         let line = format!(
-            "{} [gateway] {} {} -> {}\n",
+            "{} [gateway] {} {} -> {} ua={}\n    hdrs={}\n",
             chrono::Local::now().format("%m-%d %H:%M:%S%.3f"),
             method,
             path,
-            status
+            status,
+            ua,
+            hdrs
         );
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             let mut p = std::path::PathBuf::from(home);
@@ -974,6 +992,36 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
+/// 下游客户端识别：UA + 特征头 → 客户端名（进 jsonl `client` 字段）。
+///
+/// 规则来自 2026-12-05 真实采样（见 `gateway-http.log` 的 ua=/hdrs= 字段）：
+///   · CodeBuddy：UA 自带产品名（`VSCode/1.107.1 CodeBuddy/4.12…`）
+///   · Trae：UA 是裸框架名 `hertz`（CloudWeGo），必须靠特征头 —— 实测带
+///     `acl-token`、`x-ahanet-*`、`x-model-provider`、`x-bridge-transport`
+///   · WorkBuddy / Claude Code 等：还没采到真实样本，先按常见 UA 形状给规则，
+///     等有样本再校准
+/// 识别不出时回退 UA 的第一个 token —— 没见过的客户端也留个可检索的痕迹，
+/// 比一口咬定「未知」有用（这正是 2026-12-05 定下的「先采样再收紧」路线）。
+fn classify_downstream(ua: &str, h: &axum::http::HeaderMap) -> String {
+    let ua_l = ua.to_ascii_lowercase();
+    if ua_l.contains("codebuddy") {
+        return "codebuddy".into();
+    }
+    if ua_l.contains("workbuddy") {
+        return "workbuddy".into();
+    }
+    if ua_l.contains("claude-cli") {
+        return "claude-code".into();
+    }
+    if ua.eq_ignore_ascii_case("hertz")
+        && (h.contains_key("acl-token")
+            || h.keys().any(|k| k.as_str().starts_with("x-ahanet")))
+    {
+        return "trae".into();
+    }
+    ua.split_whitespace().next().unwrap_or("unknown").to_string()
+}
+
 fn api_err(code: StatusCode, kind: &str, msg: impl Into<String>) -> axum::response::Response {
     let msg = msg.into();
     // **所有对外错误都从这里出去**，所以诊断日志只挂这一处就覆盖了全部
@@ -1012,6 +1060,60 @@ fn snapshot_request(req: &Value) {
     if let Ok(text) = serde_json::to_string_pretty(&trim(req, 2000)) {
         let _ = std::fs::write(path, text);
     }
+}
+
+/// 从请求体末尾逆扫，取「用户本轮真正输入的那句话」。
+///
+/// 排除 role=user 但 content 是 tool_result 的消息（那是工具回传，不是用户说的话）；
+/// 客户端会把真问题包在 `<user_query>…</user_query>` 标签里、前面垫
+/// `<user_info>` / `<additional_data>` 等上下文块，有标签就取标签内容。
+/// 同一轮的工具往返里这个文本不变 ⇒ 一次输入下的多条请求归到同一个问题上。
+fn last_user_question(req: &Value) -> Option<String> {
+    let msgs = req.get("messages")?.as_array()?;
+    for m in msgs.iter().rev() {
+        if m.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        // content 可能是字符串，也可能是块数组；块里取 text，跳过 tool_result
+        let text = match m.get("content") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Array(blocks)) => {
+                // 含 tool_result 的消息直接跳过（工具回传），否则拼 text 块
+                let is_tool_result = blocks.iter().any(|b| {
+                    b.get("type").and_then(Value::as_str)
+                        == Some("tool_result")
+                });
+                if is_tool_result {
+                    continue;
+                }
+                let texts: Vec<&str> = blocks
+                    .iter()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect();
+                if texts.is_empty() {
+                    continue;
+                }
+                Some(texts.join("\n"))
+            }
+            _ => continue,
+        };
+        let t = text?.trim().to_string();
+        if t.is_empty() {
+            continue;
+        }
+        // 客户端会把真问题包在 <user_query>…</user_query> 里，前面垫
+        // <user_info> / <additional_data> 等上下文块；有标签就取标签内容
+        if let (Some(s), Some(e)) = (t.find("<user_query>"), t.find("</user_query>")) {
+            if s < e {
+                let inner = t[s + "<user_query>".len()..e].trim().to_string();
+                if !inner.is_empty() {
+                    return Some(inner.chars().take(120).collect());
+                }
+            }
+        }
+        return Some(t.chars().take(120).collect());
+    }
+    None
 }
 
 /// Anthropic 的错误形状：`{"type":"error","error":{"type":...,"message":...}}`。
@@ -1218,6 +1320,9 @@ async fn chat(
         return api_err(StatusCode::BAD_REQUEST, "invalid_request_error", "请求体不是合法 JSON");
     };
     snapshot_request(&req);
+    // 「正在跑 / 最近请求」要显示「当前处理的是用户的哪个问题」：
+    // 此刻请求体已解析、live 条目已登记（Trace::new 在后面），先把话取出来
+    let user_question = last_user_question(&req).unwrap_or_default();
     let model = req
         .get("model")
         .and_then(Value::as_str)
@@ -1446,6 +1551,28 @@ async fn chat(
         let mode = crate::modules::gateway_stream::conversation_mode(&req);
         trace.set_downstream(&title, &mode);
     }
+    // 下游识别信号：User-Agent 原样入账（进 jsonl）。先全量采样本，
+    // 摸清各家客户端的 UA 形状后再做「UA → 客户端名」的映射（2026-12-05）。
+    trace.ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    // 识别结果（UA + 特征头 → 客户端名）单独进 `client` 字段：分析时不用
+    // 每条记录都重跑规则，识别规则的演进历史也留在 ua/hdrs 原始样本里。
+    trace.client = classify_downstream(&trace.ua, &headers);
+    // 同步进实时监控：活跃条目与「最近请求」表都带客户端列。
+    crate::modules::gateway_live::set_client(trace.live_id, &trace.client);
+    // 用户本轮输入的那句话：live 条目登记时还不知道，现在补上。
+    crate::modules::gateway_live::set_question(trace.live_id, &user_question);
+    crate::modules::diag_log::info(
+        "gateway",
+        format!(
+            "下游客户端 {}（ua={}）",
+            trace.client,
+            if trace.ua.is_empty() { "-" } else { &trace.ua }
+        ),
+    );
     // 前缀稳定 + 历史折叠：确定性规则，同样的历史每轮折出同样的字节，
     // 这样上游的前缀缓存才有机会命中（见 `gateway_stream::prepare`）。
     if let Some(obj) = upstream_req.as_object_mut() {

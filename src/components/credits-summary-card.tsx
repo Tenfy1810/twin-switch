@@ -73,8 +73,11 @@ type TodayPlatform = { income: number | null; expense: number | null };
 
 type Summary = {
   total: { known: boolean; value: number; perPlatform: Record<string, PlatformStat> };
-  /** 近期到期（7 天内）；soonAt = 最近一个到期时间，null = 无到期记录。 */
-  expiring: { known: boolean; value: number; soonAt: number | null };
+  /**
+   * 近期到期（7 天内）；soonAt = 最近一个到期时间，null = 无到期记录；
+   * soonLabel = 那个包所属的「平台·账号」（与 soonAt 同时产生，null = 无到期记录）。
+   */
+  expiring: { known: boolean; value: number; soonAt: number | null; soonLabel: string | null };
   /** 今日快照差值；null = 今天没有快照记录。perPlatform 同口径按平台拆分。 */
   today: { income: number | null; expense: number | null; perPlatform: Record<string, TodayPlatform> };
   /** 各平台数据时间取最新；null = 全都没有。 */
@@ -106,6 +109,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
   let expiringValue = 0;
   let expiringKnown = false;
   let soonAt: number | null = null;
+  let soonLabel: string | null = null;
   let sampledAt: number | null = null;
   const bumpAt = (ms: number | null | undefined) => {
     if (typeof ms === "number" && ms > 0 && (sampledAt === null || ms > sampledAt)) {
@@ -146,7 +150,10 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
         ) {
           expiringValue += p.remaining;
           expiringKnown = true;
-          if (soonAt === null || p.expire_at < soonAt) soonAt = p.expire_at;
+          if (soonAt === null || p.expire_at < soonAt) {
+            soonAt = p.expire_at;
+            soonLabel = `Trae·${a.name}`;
+          }
         }
       }
     }
@@ -176,7 +183,10 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
         expiringValue += a.expiringSoonRemaining;
         expiringKnown = true;
         const at = a.soonestExpireAt;
-        if (typeof at === "number" && (soonAt === null || at < soonAt)) soonAt = at;
+        if (typeof at === "number" && (soonAt === null || at < soonAt)) {
+          soonAt = at;
+          soonLabel = `WB·${a.account?.name ?? "未知账号"}`;
+        }
       }
     }
     perPlatform.workbuddy = { known, total: sum, updatedAt };
@@ -225,7 +235,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
 
   return {
     total: { known: totalKnown, value: totalValue, perPlatform },
-    expiring: { known: expiringKnown, value: expiringValue, soonAt },
+    expiring: { known: expiringKnown, value: expiringValue, soonAt, soonLabel },
     today: { income, expense, perPlatform: todayPerPlatform },
     sampledAt,
   };
@@ -355,7 +365,9 @@ export function CreditsSummaryCard() {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            {/* lg 起五列排开：后三张（今日新增 / 今日消耗 / 统计时间）内容窄，列宽收一档，
+                让积分总额与近期到期两张主卡多占一点空间 */}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-[1.3fr_1.3fr_1fr_1fr_1fr]">
             <StatTile
               loading={loading}
               label="积分总额"
@@ -375,7 +387,9 @@ export function CreditsSummaryCard() {
               valueColor={s?.expiring.known && s.expiring.value > 0 ? "#f59e0b" : undefined}
               sub={
                 s?.expiring.known && s.expiring.soonAt
-                  ? `最近到期 ${fmtTime(s.expiring.soonAt)}`
+                  ? `最近到期 ${fmtTime(s.expiring.soonAt)}${
+                      s.expiring.soonLabel ? `（${s.expiring.soonLabel}）` : ""
+                    }`
                   : s?.expiring.known
                     ? "7 天内无到期"
                     : "无到期信息"

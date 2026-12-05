@@ -126,7 +126,7 @@ export default function GatewayGuidePage() {
   }
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col gap-5 px-4 py-6">
+    <div className="page-shell mx-auto flex min-h-full w-full max-w-4xl flex-col gap-5 px-4 py-6">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">积分共享 · 使用说明</h1>

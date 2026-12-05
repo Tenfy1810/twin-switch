@@ -1328,7 +1328,7 @@ export default function TraeSwitchPage() {
   }, [overview, creditById]);
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col gap-5 px-4 py-6">
+    <div className="page-shell mx-auto flex min-h-full w-full max-w-6xl flex-col gap-5 px-4 py-6">
       {/* ⚠️ 顶部版式**逐字照「WorkBuddy 账号管理」页**（2026-10-14 用户第二次提出，原话：
           「trae 的界面要求是导入本机登录态、扫码添加账号、导出账号包、导入账号包、签到，
           其他的重置排序、导入全部客户端等不需要。你要严格按 workbuddy 的界面进行设计」）。

@@ -868,7 +868,7 @@ export default function WorkbuddyRecordsPage() {
   }, [copyByWorkspace, copyVisible, copyWsOptions]);
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6">
+    <div className="page-shell mx-auto w-full max-w-6xl space-y-4 px-4 py-6">
       <Card>
         <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
           <div className="space-y-1">

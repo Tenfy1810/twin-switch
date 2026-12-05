@@ -829,7 +829,7 @@ export default function WorkbuddySwitchPage() {
   const creditsLoading = credits.result === null && credits.error === null;
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-6">
+    <div className="page-shell mx-auto w-full max-w-6xl px-4 py-6">
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">WorkBuddy 账号管理</h1>

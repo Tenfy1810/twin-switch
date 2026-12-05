@@ -14,3 +14,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+# 加速链接（2026-12-05）：rustc 自带的 rust-lld 比 MSVC link.exe 快得多，
+# Windows 上增量编译的大头就是「链接 + 写 PDB」。改了 rustflags 会让整棵
+# 依赖树重编一次，这是一次性成本，换来之后每次 dev 构建都更快。
+linker = "rust-lld"
