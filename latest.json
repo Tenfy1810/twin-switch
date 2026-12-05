@@ -1,15 +1,15 @@
 {
-  "version": "0.4.26",
-  "notes": "发布链路迁移 Gitee 主源（GitHub 兜底）；监控面板新增会话标题/客户端模式/下游 Key 三列；修复收尾竞态导致面板全中断的误报；进度条改对数刻度",
-  "pub_date": "2026-12-04T10:24:54Z",
+  "version": "0.4.27",
+  "notes": "1.【新增】网关实时监控：「正在跑 / 最近请求」直接显示用户当轮输入的问题，最近请求的模型列附带 Key 名，谁在用、跑什么一目了然\n2.【新增】设置 → 界面新增「占满宽度」开关：一键让所有页面占满窗口宽度（实时监控页保持默认限宽）\n3.【新增】请求 Trace 记录新增 ua / client 字段，自动识别下游客户端（CodeBuddy / Trae 等），排查来源更方便\n4.【优化】最近请求表固定列宽，数字列不再折行；正在跑的问题列移到进度条前方，超长自动截断\n5.【优化】积分概要「最近到期」附带平台与账号；后三张统计卡片列宽收窄，主卡空间更大\n6.【优化】构建提速：Rust 链接器切换为 rust-lld，增量编译更快",
+  "pub_date": "2026-12-05T14:17:24Z",
   "platforms": {
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTanZ2Y0VQTE5mdUhHaDcxYVJVWDBWcU96cVBpUzQzYmpXaHNKK1luaFBpd3RlMzkvTXdxelJyS3pkSUVQckRPMHJEck5qclRFRHQ4K0xoOHpPT1oxcWtDa1B0N2FjNUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzc5NzIzCWZpbGU6VHdpblN3aXRjaF8wLjQuMjZfeDY0LXNldHVwLmV4ZQpxSWVhSnNLYTFJZTlrUVdTaEl0ak0yMGJpVlVVZ0gzeWJKWms4bG15ZHhybUlodGp4dkM1a3hqN0dJT2xnWVBNNi9BMjFKcTVOYXg0bE84aXBIamFBZz09Cg==",
-      "url": "https://gitee.com/jianghuzhen/twin-switch/releases/download/v0.4.26/TwinSwitch_0.4.26_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTanZ2Y0VQTE5mdVBiMTJxa2lRRHdRR3ZlVDZGMUNwaUJVTkVkbjYzcW5pdEpSSldsbytWUGRidnJHYmVqeHBia29YZnJ1V3FoUzQ3WUY5YmRNa2h6d3Z3UUs5SUZMUFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NDc5OTIzCWZpbGU6VHdpblN3aXRjaF8wLjQuMjdfeDY0LXNldHVwLmV4ZQptVHVkeGNidUJSZmZ6Znk3UE9vdjYraEtUZWRnVGNwQSt6MFE2VkdtbmtXNG16S0lJc3JqazEwMG5TLzF3MDVCa2lUSHpWNU9xUmY2d3NseStISXdEdz09Cg==",
+      "url": "https://gitee.com/jianghuzhen/twin-switch/releases/download/v0.4.27/TwinSwitch_0.4.27_x64-setup.exe"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTanZ2Y0VQTE5mdUhHaDcxYVJVWDBWcU96cVBpUzQzYmpXaHNKK1luaFBpd3RlMzkvTXdxelJyS3pkSUVQckRPMHJEck5qclRFRHQ4K0xoOHpPT1oxcWtDa1B0N2FjNUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzc5NzIzCWZpbGU6VHdpblN3aXRjaF8wLjQuMjZfeDY0LXNldHVwLmV4ZQpxSWVhSnNLYTFJZTlrUVdTaEl0ak0yMGJpVlVVZ0gzeWJKWms4bG15ZHhybUlodGp4dkM1a3hqN0dJT2xnWVBNNi9BMjFKcTVOYXg0bE84aXBIamFBZz09Cg==",
-      "url": "https://gitee.com/jianghuzhen/twin-switch/releases/download/v0.4.26/TwinSwitch_0.4.26_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTanZ2Y0VQTE5mdVBiMTJxa2lRRHdRR3ZlVDZGMUNwaUJVTkVkbjYzcW5pdEpSSldsbytWUGRidnJHYmVqeHBia29YZnJ1V3FoUzQ3WUY5YmRNa2h6d3Z3UUs5SUZMUFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NDc5OTIzCWZpbGU6VHdpblN3aXRjaF8wLjQuMjdfeDY0LXNldHVwLmV4ZQptVHVkeGNidUJSZmZ6Znk3UE9vdjYraEtUZWRnVGNwQSt6MFE2VkdtbmtXNG16S0lJc3JqazEwMG5TLzF3MDVCa2lUSHpWNU9xUmY2d3NseStISXdEdz09Cg==",
+      "url": "https://gitee.com/jianghuzhen/twin-switch/releases/download/v0.4.27/TwinSwitch_0.4.27_x64-setup.exe"
     }
   }
 }
