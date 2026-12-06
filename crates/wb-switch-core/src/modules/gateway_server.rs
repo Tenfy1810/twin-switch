@@ -481,7 +481,7 @@ pub async fn serve_with_retry(port: u16) -> Result<(), String> {
         match serve(port).await {
             Ok(()) => {
                 if i > 0 {
-                    eprintln!("[gateway] 第 {} 次尝试绑定成功（前 {} 次被占用）", i + 1, i);
+                    crate::logc!("[gateway] 第 {} 次尝试绑定成功（前 {} 次被占用）", i + 1, i);
                 }
                 return Ok(());
             }
@@ -489,7 +489,7 @@ pub async fn serve_with_retry(port: u16) -> Result<(), String> {
                 last = e;
                 // 已经有人在监听（`serve` 幂等返回 Ok）不算失败，上面那个分支已处理。
                 // 这里只可能是「端口被别人占着 / 被安全软件拦」，值得等一会儿再试。
-                eprintln!(
+                crate::logc!(
                     "[gateway] 绑定失败（第 {} 次，{} ms 后重试）：{}",
                     i + 1,
                     wait,
@@ -550,15 +550,29 @@ async fn spawn_serve(
     LAN_ACTIVE.store(lan, Ordering::Relaxed);
     STARTED_AT.store(crate::modules::qoder_accounts::now_ms(), Ordering::Relaxed);
 
-    // 后台刷一次额度：池子按「谁先过期用谁」排序，靠的就是这份数据。
-    // 失败不抛（可能没网 / 没登录态），池子里该账号就继续显示「未知」。
+    // 启动空窗垫数据：采样循环首跑在 30 分钟后，这里按各家的「缺失/过期」闸门
+    // 各补一次（缓存还新鲜就跳过，不强查）。三家对齐 —— 原来只刷 WB + Trae、
+    // 漏 Qoder（2026-12-06 用户指出「不能只刷 workbuddy」）。
+    // 真正的查询发生在各家自己的后台线程里，这里只是拉闸，失败不抛。
     tokio::spawn(async move {
-        let wb = crate::modules::workbuddy_credits::query_all(false).await;
+        let kicked: Vec<&str> = [
+            (
+                "workbuddy",
+                crate::modules::workbuddy_credits::spawn_auto_refresh_if_stale(),
+            ),
+            ("trae", crate::modules::trae_credits::spawn_auto_refresh_if_stale()),
+            ("qoder", crate::modules::qoder_api::spawn_auto_refresh_if_stale()),
+        ]
+        .into_iter()
+        .filter(|(_, kicked)| *kicked)
+        .map(|(name, _)| name)
+        .collect();
         // core 没有 tracing 依赖，用最朴素的输出（只在启动时打一行）。
-        if let Some(summary) = wb.get("summary") {
-            eprintln!("[gateway] 额度刷新（WorkBuddy）：{summary}");
+        if kicked.is_empty() {
+            crate::logc!("[gateway] 启动补数：三家的额度缓存都还新鲜，不用刷");
+        } else {
+            crate::logc!("[gateway] 启动补数：{}", kicked.join(" / "));
         }
-        let _ = crate::modules::trae_credits::query(None, false).await;
     });
     let app = build_router();
     let (tx, _) = tokio::sync::watch::channel(false);
@@ -606,7 +620,7 @@ async fn spawn_serve(
                 {
                     Ok(r) => join_result(r),
                     Err(_) => {
-                        eprintln!(
+                        crate::logc!(
                             "[gateway] {STOP_GRACE_MS} ms 内仍有连接没收尾，强制停止（端口已释放）"
                         );
                         inner.abort();
@@ -1013,6 +1027,13 @@ fn classify_downstream(ua: &str, h: &axum::http::HeaderMap) -> String {
     if ua_l.contains("claude-cli") {
         return "claude-code".into();
     }
+    // Qoder（2026-12-06 真实采样钉住）：模型请求走 Node fetch，UA 落成 undici
+    // 的默认值、不自报家门；但客户端垫了 sec-fetch-mode / accept-language 这些
+    // 浏览器系提示头（裸 undici 脚本不会有）。session-id 偶缺（首条请求实测没有）
+    // ⇒ 主信号用 sec-fetch-mode，UA 用 starts_with 容忍将来带版本号。
+    if ua_l.starts_with("undici") && h.contains_key("sec-fetch-mode") {
+        return "qoder".into();
+    }
     if ua.eq_ignore_ascii_case("hertz")
         && (h.contains_key("acl-token")
             || h.keys().any(|k| k.as_str().starts_with("x-ahanet")))
@@ -1068,6 +1089,12 @@ fn snapshot_request(req: &Value) {
 /// 客户端会把真问题包在 `<user_query>…</user_query>` 标签里、前面垫
 /// `<user_info>` / `<additional_data>` 等上下文块，有标签就取标签内容。
 /// 同一轮的工具往返里这个文本不变 ⇒ 一次输入下的多条请求归到同一个问题上。
+///
+/// 2026-12-06 修复：Trae 会在 user 消息里垫 `<system-reminder>…</system-reminder>`
+/// 上下文块（AGENTS.md、IDE 状态等，动辄上万字）和「[Request interrupted by user
+/// for tool use]」中断提示 —— 整条消息剥完可能一个字都不剩，此时**继续往前找**
+/// 上一条 user 消息，而不是把包装块原文当问题显示（这正是「问题列显示
+/// `<system-reminder>…`」的根因）。
 fn last_user_question(req: &Value) -> Option<String> {
     let msgs = req.get("messages")?.as_array()?;
     for m in msgs.iter().rev() {
@@ -1097,7 +1124,8 @@ fn last_user_question(req: &Value) -> Option<String> {
             }
             _ => continue,
         };
-        let t = text?.trim().to_string();
+        // 先剥包装再看内容：剥完为空 = 这条不是用户说的话，往前继续找
+        let t = strip_client_wrappers(text?.trim());
         if t.is_empty() {
             continue;
         }
@@ -1105,15 +1133,121 @@ fn last_user_question(req: &Value) -> Option<String> {
         // <user_info> / <additional_data> 等上下文块；有标签就取标签内容
         if let (Some(s), Some(e)) = (t.find("<user_query>"), t.find("</user_query>")) {
             if s < e {
-                let inner = t[s + "<user_query>".len()..e].trim().to_string();
+                let inner = strip_client_wrappers(&t[s + "<user_query>".len()..e]);
                 if !inner.is_empty() {
                     return Some(inner.chars().take(120).collect());
                 }
             }
         }
+        // Trae 的另一种包装：真问题在 <user_input>…</user_input> 里。同一轮可能
+        // 垫多段（中断重试会把同一条输入重复包进去），取**最后一段** = 本轮最新输入。
+        // 2026-12-06 00:45 实测样本：`<user_input>分析</user_input>\n[Request
+        // interrupted by user]\n<user_input>分析</user_input>` → 显示应为「分析」。
+        // WorkBuddy 的包装同形，标签是 <session>…</session>（00:55 实测样本）。
+        for (open_tag, close_tag) in [("<user_input>", "</user_input>"), ("<session>", "</session>")] {
+            if let Some(inner) = last_tag_content(&t, open_tag, close_tag) {
+                let inner = strip_client_wrappers(&inner);
+                if !inner.is_empty() {
+                    return Some(inner.chars().take(120).collect());
+                }
+            }
+        }
+        // Qoder 的转录重放形态：把往轮对话以纯文本一并塞进**单条** user 消息
+        // （2026-12-06 01:59 实测样本，msgs=2：「分析项目2\nUser: 继续\n
+        // Assistant: 项目自昨天……」）—— 真输入是**最后一条 User 行**的内容，
+        // 不是转录开头的第一句。
+        let transcript_q = t
+            .lines()
+            .rev()
+            .find_map(|l| {
+                let l = l.trim();
+                l.strip_prefix("User:")
+                    .or_else(|| l.strip_prefix("User："))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(q) = transcript_q {
+            return Some(q.chars().take(120).collect());
+        }
         return Some(t.chars().take(120).collect());
     }
     None
+}
+
+/// 取 `text` 里**最后一段** `<tag>…</tag>` 的内文；没有完整的一段就返回 None。
+fn last_tag_content<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let s = text.rfind(open)?;
+    let rest = &text[s + open.len()..];
+    let e = rest.find(close)?;
+    Some(&rest[..e])
+}
+
+/// 剥掉客户端垫在 user 消息里的「上下文包装」，只留疑似真实输入的部分。
+///
+/// 两类标签包装 + 中断提示（均为 2026-12-05/06 真实请求体采样所得）：
+/// - `<system-reminder>…</system-reminder>`：Trae 垫的 IDE 状态 / 工作区规则，
+///   动辄上万字。
+/// - `[Request interrupted …]`：工具往返被用户打断时 Trae 发的中断提示，
+///   不是用户输入。实测有两种变体（`by user` / `by user for tool use`），
+///   所以按方括号通配挖除，不逐字枚举。
+/// - `<user_info>…</user_info>` / `<additional_data>…</additional_data>`：
+///   CodeBuddy 等垫的环境信息块（OS Version / Shell / Workspace Folder…），
+///   真问题跟在块后面 —— 不剥的话「问题」列就是这段元数据。
+/// 以上标签块都可出现多段；只有开标签没有闭标签时（样本截断）把标签之后的
+/// 内容全扔掉 —— 这些块本来就是「垫底」的，宁可错杀不可显示一万字规则。
+/// 另外剥掉 Qoder 垫的消息开头「User: 」说话人前缀（只在开头剥一次，
+/// 误伤面最小：正文里正常出现的 "User:" 不受影响）。
+fn strip_client_wrappers(text: &str) -> String {
+    let mut t = text.trim().to_string();
+    // 中断提示可出现在任何位置（首/中/尾），且一条消息里可能有多段 —— 循环挖空。
+    while let Some(s) = t.find("[Request interrupted") {
+        match t[s..].find(']') {
+            Some(off) => t = format!("{}{}", &t[..s], &t[s + off + 1..]),
+            // 没有闭括号（样本截断）：开括号之后全扔
+            None => {
+                t.truncate(s);
+                break;
+            }
+        }
+    }
+    // 上下文包装块：反复挖到一个不剩（挖掉一段后可能让后面的段顶上来）
+    const WRAPPER_TAGS: [(&str, &str); 3] = [
+        ("<system-reminder>", "</system-reminder>"),
+        ("<user_info>", "</user_info>"),
+        ("<additional_data>", "</additional_data>"),
+    ];
+    loop {
+        let mut removed = false;
+        for (open, close) in WRAPPER_TAGS {
+            let Some(s) = t.find(open) else {
+                continue;
+            };
+            match t[s..].find(close) {
+                Some(off) => {
+                    let e = s + off + close.len();
+                    t = format!("{}{}", &t[..s], &t[e..]);
+                    removed = true;
+                }
+                // 未闭合 / 样本截断：开标签之后全扔
+                None => {
+                    t.truncate(s);
+                    removed = true;
+                }
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+    t = t.trim().to_string();
+    // Qoder 的说话人前缀（全半角冒号都收）
+    for prefix in ["User:", "User："] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            t = rest.trim_start().to_string();
+            break;
+        }
+    }
+    t.trim().to_string()
 }
 
 /// Anthropic 的错误形状：`{"type":"error","error":{"type":...,"message":...}}`。
@@ -1361,6 +1495,54 @@ async fn chat(
     // 用原始请求体算指纹（`upstream_req` 是后面才克隆并改写的，那时已经不含原始形态）。
     let conv = crate::modules::gateway_stream::conversation_key(&bare, &req);
 
+    // 请求流向 = 日志顺序（2026-12-06 用户要求）：先「下游客户端 + 问题」，
+    // 选号完成后才是「上游账号 + 理由」。所以 trace / 活跃守卫 / 下游识别
+    // 全部放在选号之前，选号函数里的「上游账号」行自然落在后面。
+    let want_stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    // 降级开关：`TWIN_TS_NO_STREAM=1` 时退回「上游聚合完再一次性包成 SSE」的老路径。
+    let stream_ok = want_stream && std::env::var("TWIN_TS_NO_STREAM").as_deref() != Ok("1");
+    let mut trace = Trace::new(&model, want_stream);
+    // 活跃条目的守卫：离开本函数的任何路径都要摘掉「正在跑」（Drop 兜底）；
+    // 流式成功分支调 `disarm()` 移交寿命（见 `Upstream::Sse`）。
+    let mut live_scope = crate::modules::gateway_live::ActiveGuard(trace.live_id);
+    // 会话身份前 8 位进指标；额度记账归到这把 Key。
+    trace.conv = conv.chars().take(8).collect();
+    trace.key_id = Some(key.id.clone());
+    // 下游画像：标题 + 客户端模式 + UA 识别（用原始 `req`，不是整形后的）。
+    {
+        let title = crate::modules::gateway_stream::conversation_title(&req);
+        let mode = crate::modules::gateway_stream::conversation_mode(&req);
+        trace.set_downstream(&title, &mode);
+    }
+    trace.ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    trace.client = classify_downstream(&trace.ua, &headers);
+    // 同步进实时监控：活跃条目与「最近请求」表都带客户端列与问题列。
+    crate::modules::gateway_live::set_client(trace.live_id, &trace.client);
+    crate::modules::gateway_live::set_question(trace.live_id, &user_question);
+    // 控制台的「下游 → 上游」合并行在选号完成后打（见 pick_line）——
+    // 这里只同步进实时监控与诊断日志（诊断日志要保留 UA 原始样本）。
+    crate::modules::diag_log::info(
+        "gateway",
+        format!(
+            "下游客户端 {}（ua={}）",
+            trace.client,
+            if trace.ua.is_empty() { "-" } else { &trace.ua }
+        ),
+    );
+
+    // 三家的「积分到期」都只来自各自「查额度」写下的本地数据；缺了/过期时
+    // 「最早过期」排序会静默失真 —— 表现就是「WB 明明最先过期，怎么也轮不到
+    // 它」（2026-12-06 实测）。这里顺手拉起后台补数：本请求仍用现有数据选号
+    // （不能停下来等联网），后续请求与账号池轮询自动跟上。三家各自带
+    // 30 分钟过期 + 5 分钟重试闸门，不会随请求风暴。
+    crate::modules::workbuddy_credits::spawn_auto_refresh_if_stale();
+    crate::modules::trae_credits::spawn_auto_refresh_if_stale();
+    crate::modules::qoder_api::spawn_auto_refresh_if_stale();
+
     let sel = match gateway_pool::preview(&model) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, "invalid_request_error", e),
@@ -1416,11 +1598,16 @@ async fn chat(
     };
 
     // ② 会话粘住的号（严格模式下**故意不查**：它每轮都要按过期重挑）
-    let sticky_entry = if routing.policy == crate::modules::gateway_routing::CreditPolicy::Strict {
+    //
+    // `sticky_bound` 与 `sticky_entry` 分开记：前者是「有没有绑定」，后者是
+    // 「绑定的号此刻真的可用」。控制台的理由行靠它区分「新对话首挑」和
+    // 「粘住的号不可用被迫改派」—— 这两种对用户的含义完全不同。
+    let sticky_bound = if routing.policy == crate::modules::gateway_routing::CreditPolicy::Strict {
         None
     } else {
-        gateway_pool::sticky_lookup(&conv).and_then(|k| find_usable(&k))
+        gateway_pool::sticky_lookup(&conv)
     };
+    let sticky_entry = sticky_bound.clone().and_then(|k| find_usable(&k));
 
     // ③ 按「积分最早过期」排出来的那个（preview 已算好）
     let urgency_entry = sel.picked.clone();
@@ -1483,10 +1670,95 @@ async fn chat(
             )
         }
     };
+    // 粘住的号是否「此刻不可用」；若是，看冷却的**原因类别**决定要不要改绑。
+    //
+    // ⚠️ 只有长期性原因才改绑：瞬时冷却（网络抖动 502 / 上游瞬时限流）通常
+    // 一两分钟就过去，2026-12-06 实测 TigerJ 一次 502 冷却 55 秒，期间被迫
+    // 改派 Trae，覆盖写把对话**永久**拐到了次紧迫的号上 —— 用户看到的正是
+    // 「怎么又用上 Trae 了」。所以瞬时冷却期间临时改派、**保留原绑定**，
+    // 冷却一过对话自动回到原号。
+    let sticky_fell_back = sticky_bound.is_some() && sticky_entry.is_none();
+    let transient_fallback = sticky_fell_back
+        && gateway_pool::cooling_kind(
+            sticky_bound.as_deref().unwrap_or_default(),
+            Some(&bare),
+        ) == Some("transient");
+
     // 记下这段对话用的是哪个号（严格模式不记，见 `should_bind` 的说明）。
-    if crate::modules::gateway_routing::should_bind(routing.policy) {
+    // 瞬时冷却导致的临时改派**不覆盖**原绑定。
+    if crate::modules::gateway_routing::should_bind(routing.policy) && !transient_fallback {
         gateway_pool::sticky_bind(&conv, &picked.key);
     }
+
+    // 控制台一眼对账：这次派给了谁、**为什么是它**。选号有四档策略 + 各自的
+    // 退化链（粘住回落 / 指定账号退化 / 优先级回落），不打出来就只能靠猜 ——
+    // 「WB 明明最先过期怎么一直用 Trae」（2026-12-06）排查时缺的就是这一行。
+    // dev 控制台直接可见；打包版没有控制台，同一行也记进诊断日志。
+    let reason = match routing.policy {
+        crate::modules::gateway_routing::CreditPolicy::Strict => "严格按积分最早过期".to_string(),
+        crate::modules::gateway_routing::CreditPolicy::Sticky => {
+            if sticky_entry.is_some() {
+                "会话粘住（同一对话固定账号）".to_string()
+            } else if transient_fallback {
+                "粘住的号冷却中（网络抖动），临时改派，冷却后自动回到原号".to_string()
+            } else if sticky_bound.is_some() {
+                "粘住的号不可用（下线/额度耗尽/被限流），改绑并按积分最早过期重挑".to_string()
+            } else {
+                "新对话，按积分最早过期挑选".to_string()
+            }
+        }
+        crate::modules::gateway_routing::CreditPolicy::Pinned => {
+            if pinned_entry.is_some() {
+                "指定账号".to_string()
+            } else if sticky_entry.is_some() {
+                "指定账号不可用，退化到会话粘住".to_string()
+            } else {
+                "指定账号与粘住的号均不可用，退化到积分最早过期".to_string()
+            }
+        }
+        crate::modules::gateway_routing::CreditPolicy::Priority => {
+            if priority_entry.is_some() {
+                "自定义优先级首选可用".to_string()
+            } else {
+                "优先级里的号均不可用，回落到积分最早过期".to_string()
+            }
+        }
+    };
+    let remaining_txt = picked
+        .remaining
+        .map(|v| format!("剩余 {v:.2}"))
+        .unwrap_or_else(|| "剩余未知".to_string());
+    let expiry_txt = picked.expires_at.map_or_else(
+        || "到期未知".to_string(),
+        |ms| {
+            use chrono::TimeZone;
+            let t = chrono::Local
+                .timestamp_millis_opt(ms)
+                .single()
+                .map(|d| d.format("%m/%d %H:%M").to_string())
+                .unwrap_or_else(|| ms.to_string());
+            // 来源不是积分包时要说明，否则「按登录态算的到期」看着像积分真要过期了。
+            match picked.expiry_source {
+                "credits" => format!("积分 {t} 到期"),
+                "token" => format!("{t} 到期（登录态，积分到期未查到）"),
+                _ => format!("{t} 到期"),
+            }
+        },
+    );
+    // 一条日志讲清整条链路（2026-12-06 用户要求）：`下游客户端 → 上游账号`，
+    // 箭头左边是「谁的请求」，右边是「路由给了谁」；剩余/到期紧跟理由，问题放最后。
+    // 问题截 60 字：日志行是扫一眼用的，长问题有 live 面板和 jsonl 看全文。
+    let question_txt = if user_question.is_empty() {
+        "-".to_string()
+    } else {
+        user_question.chars().take(60).collect::<String>()
+    };
+    let pick_line = format!(
+        "[gateway] {} → {} / {}（{}） | 理由：{}，{}，{} | 问题：{}",
+        trace.client, picked.product, picked.label, picked.scope, reason, remaining_txt, expiry_txt, question_txt
+    );
+    crate::logc!("{pick_line}");
+    crate::modules::diag_log::info("gateway", format!("选号 {pick_line}"));
 
     if !key.allows(&picked.scope) {
         REJECTED.fetch_add(1, Ordering::Relaxed);
@@ -1506,10 +1778,7 @@ async fn chat(
     // 直接透传），见 `gateway_stream`。
     //
     // ⚠️ 换号只能在**首字之前**做：一旦开始往客户端发字节，这轮就只能在这条流上报错。
-    let want_stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    // 降级开关：`TWIN_TS_NO_STREAM=1` 时退回「上游聚合完再一次性包成 SSE」的老路径。
-    // 真流式万一在某家上游上踩到边角（半截流比整段失败更难收拾），这是最快的止损手段。
-    let stream_ok = want_stream && std::env::var("TWIN_TS_NO_STREAM").as_deref() != Ok("1");
+    // （`want_stream` / `stream_ok` 在函数开头、选号之前就定好 —— 下游日志必须先于选号日志。）
     let mut upstream_req = req.clone();
     // ⚠️⚠️ Trae 的 `llm_utils_chat` 只认 `system / assistant / user / tool / function`
     // 这五个字面量，收到 `developer` 直接 400：
@@ -1528,51 +1797,11 @@ async fn chat(
             format!("已把 {role_fixed} 条 developer 角色还原为 system（Trae 等上游只认 system）"),
         );
     }
-    let mut trace = Trace::new(&model, want_stream);
-    // 活跃条目的守卫：**离开这个函数的任何路径**都要摘掉这条「正在跑」。
-    //
-    // 2026-11-04 实测：流式请求发出后用户立刻点了停止 —— 此时上游还没回响应头，
-    // 函数还 await 在 `forward` 里，hyper 丢掉整个 future，于是既没有 `finish`
+    // （trace 创建、活跃守卫与下游识别已上移到选号之前 —— 日志按请求流向排：
     // 也没有 `RxStream`（它还没被造出来），条目就挂在「正在跑」里直到 20 分钟兜底清扫。
-    // 所以守卫不能按 `want_stream` 分叉，必须**一律持有**；
     // 真正把 body 交出去的流式成功分支调 `disarm()` 移交寿命（见 `Upstream::Sse`）。
-    let mut live_scope = crate::modules::gateway_live::ActiveGuard(trace.live_id);
-    // 会话身份前 8 位进指标：用户报「同一段对话拆成两条记录 / 跨天累加」时，
-    // 直接看这一列就知道**是我们中途换了 id**，还是上游自己归账的问题。
-    // 身份 = 模型 + 归一化首条 user（不含 uid、不含日期），见 `gateway_stream`。
-    trace.conv = conv.chars().take(8).collect();
-    // 这次请求记到哪把 Key 头上（额度在 `Trace::finish` 里统一记账）。
-    trace.key_id = Some(key.id.clone());
-    // 下游画像：会话标题 + 客户端模式（从原始请求体提取，进「正在跑 / 最近请求」
     // 表与 jsonl；与上游路由无关，纯粹让用户看得清「哪个客户端的哪段对话在跑」）。
-    // 用原始 `req` 而不是 `upstream_req`：后者已经过整形，标题会带上折叠痕迹。
-    {
-        let title = crate::modules::gateway_stream::conversation_title(&req);
-        let mode = crate::modules::gateway_stream::conversation_mode(&req);
-        trace.set_downstream(&title, &mode);
-    }
     // 下游识别信号：User-Agent 原样入账（进 jsonl）。先全量采样本，
-    // 摸清各家客户端的 UA 形状后再做「UA → 客户端名」的映射（2026-12-05）。
-    trace.ua = headers
-        .get("user-agent")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    // 识别结果（UA + 特征头 → 客户端名）单独进 `client` 字段：分析时不用
-    // 每条记录都重跑规则，识别规则的演进历史也留在 ua/hdrs 原始样本里。
-    trace.client = classify_downstream(&trace.ua, &headers);
-    // 同步进实时监控：活跃条目与「最近请求」表都带客户端列。
-    crate::modules::gateway_live::set_client(trace.live_id, &trace.client);
-    // 用户本轮输入的那句话：live 条目登记时还不知道，现在补上。
-    crate::modules::gateway_live::set_question(trace.live_id, &user_question);
-    crate::modules::diag_log::info(
-        "gateway",
-        format!(
-            "下游客户端 {}（ua={}）",
-            trace.client,
-            if trace.ua.is_empty() { "-" } else { &trace.ua }
-        ),
-    );
     // 前缀稳定 + 历史折叠：确定性规则，同样的历史每轮折出同样的字节，
     // 这样上游的前缀缓存才有机会命中（见 `gateway_stream::prepare`）。
     if let Some(obj) = upstream_req.as_object_mut() {
@@ -1612,7 +1841,32 @@ async fn chat(
         let mut t = trace.clone();
         t.hit(&cand.scope, &cand.key, &cand.label);
         t.failovers = tried - 1;
-        match forward(cand, &bare, &upstream_req, stream_ok, t).await {
+        // ★ 上游「临时故障」先**同号同 body 重试最多 3 次**，全失败才谈冷却/换号。
+        //
+        // 2026-12-06 实测：TigerJ 一次 502 传输失败直接进冷却 → 对话临时改派 Trae，
+        // 用户看到「怎么又打到 Trae」。而这类错误（连接失败/5xx/超时）同号几秒后
+        // 同 body 往往就正常 —— 用户拍板：重试 3 次都失败再进冷却。
+        // 只覆盖**首字节前**的失败（`forward` 的 Err 都是流未打开/未响应），
+        // 客户端还没收到任何字节，同号重发是安全的。
+        // ⚠️ 代价要心里有数：若上游是「每次都超时」而非秒拒，最坏 4 次尝试
+        // 会把首字节延迟拉长到 4×超时 —— 但这仍好过把请求打到别的号再重排一遍。
+        let outcome = {
+            let mut same = 0usize;
+            loop {
+                match forward(cand, &bare, &upstream_req, stream_ok, t.clone()).await {
+                    Err((code, msg)) if same < UPSTREAM_SAME_RETRY && transient_upstream(&msg) => {
+                        same += 1;
+                        crate::logc!(
+                            "[gateway] {} 上游临时故障（HTTP {code}），800ms 后第 {same}/{UPSTREAM_SAME_RETRY} 次同号重试：{msg}",
+                            cand.label
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    }
+                    other => break other,
+                }
+            }
+        };
+        match outcome {
             Ok(Upstream::Json(resp)) => {
                 REQUESTS.fetch_add(1, Ordering::Relaxed);
                 gateway_keys::touch(&key.id);
@@ -3021,7 +3275,7 @@ fn trae_model_config(model: &str) -> (String, String) {
 /// Trae 对话：专用请求体 + 私有 SSE。
 /// Qoder 转发：COSY 签名 + 信封 SSE 聚合。
 ///
-/// 账号取自 Qoder 账号库（两个区域各自一份）。⚠️ 这里的 `model` 必须是**上游代号**
+/// 账号取自 Qoder 账号库（国内版一份；国际版已下线）。⚠️ 这里的 `model` 必须是**上游代号**
 /// （`qmodel` / `dmodel` / `gmodel` …）—— 调用方 `forward()` 已经用
 /// `gateway_models::upstream_model()` 把对外的 `GLM-5.3` 换成了代号。
 /// 真机已验证：正文与 usage 都能取到。
@@ -3032,12 +3286,8 @@ async fn qoder_forward(
     acc_id: Option<String>,
 ) -> Result<Value, (StatusCode, String)> {
     use crate::modules::qoder_realm::QoderRegion;
-
-    let region = if scope.ends_with("global") {
-        QoderRegion::Global
-    } else {
-        QoderRegion::Cn
-    };
+    let _ = scope;
+    let region = QoderRegion::Cn;
     let accounts = crate::modules::qoder_accounts::list(region)
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("读 Qoder 账号失败：{e}")))?;
     let acc = pick_qoder_account(&accounts, acc_id.as_deref(), region)?;
@@ -3062,7 +3312,7 @@ async fn qoder_forward(
     .map_err(|e| {
             if e.to_ascii_lowercase().contains("provider_error") {
                 if let Some(p) = dump_rejected_body(req) {
-                    eprintln!("[qoder] provider_error，被拒请求已落盘：{p}");
+                    crate::logc!("[qoder] provider_error，被拒请求已落盘：{p}");
                 }
             }
             // 排队不是「网关坏了」，也不是「账号坏了」：换成 429 + 原话，
@@ -3197,6 +3447,10 @@ fn send_tools_if_any(tools: &Value) -> Option<&Value> {
     }
 }
 
+/// 上游「临时故障」时**同号重试**的最大次数：3 次重试全失败，才进冷却/换下一个号
+/// （2026-12-06 用户拍板；换号循环与 Qoder 开流重试共用这个口径）。
+const UPSTREAM_SAME_RETRY: usize = 3;
+
 /// 这次上游失败值不值得**立刻重试一次**（同号、同 body）。
 ///
 /// 判据只收「上游自己那边的问题」，绝不含参数错（400 参数错重试还是错，白等 800ms）：
@@ -3226,12 +3480,8 @@ async fn qoder_stream(
     acc_id: Option<String>,
 ) -> Result<Upstream, (StatusCode, String)> {
     use crate::modules::qoder_realm::QoderRegion;
-
-    let region = if scope.ends_with("global") {
-        QoderRegion::Global
-    } else {
-        QoderRegion::Cn
-    };
+    let _ = scope;
+    let region = QoderRegion::Cn;
     let accounts = crate::modules::qoder_accounts::list(region)
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("读 Qoder 账号失败：{e}")))?;
     // 选号失败要**立刻**报错（那是配置问题，等再久也不会变），所以留在流外面。
@@ -3275,7 +3525,8 @@ async fn qoder_stream(
             // 不换号是**有意**的：provider_error 属于上游路由/负载问题，换号收益不明；
             // 而排队（Queued）绝对不能换号（队列是模型级的，换号只会再排一次）。
             let mut last: Option<OpenFail> = None;
-            for attempt in 0..2 {
+            // 与换号循环同口径：临时故障最多重试 3 次（共 4 次尝试），全失败才报错。
+            for attempt in 0..=UPSTREAM_SAME_RETRY {
                 match open_qoder_stream(region, &acc, &model, &shown, &messages, &tools, live_id).await {
                     Ok(v) => return Ok(v),
                     Err(queued @ OpenFail::Queued { .. }) => return Err(queued),
@@ -3290,16 +3541,16 @@ async fn qoder_stream(
                                 "tools": tools,
                             });
                             if let Some(p) = dump_rejected_body(&body) {
-                                eprintln!("[qoder] provider_error，被拒请求已落盘：{p}");
+                                crate::logc!("[qoder] provider_error，被拒请求已落盘：{p}");
                             }
                         }
                         let retryable = transient_upstream(&e);
-                        eprintln!(
+                        crate::logc!(
                             "[qoder] 打开流失败（第 {} 次，retryable={retryable}）：{e}",
                             attempt + 1
                         );
                         last = Some(OpenFail::Fatal(e));
-                        if attempt == 0 && retryable {
+                        if attempt < UPSTREAM_SAME_RETRY && retryable {
                             tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                             continue;
                         }
@@ -4465,7 +4716,7 @@ fn token_of_key(key: &str, scope: &str) -> Option<String> {
         .to_string();
     if !ident.is_empty() {
         match scope {
-            "qoder-cn" | "qoder-global" => {
+            "qoder-cn" => {
                 let list = crate::modules::qoder_accounts::list_all().ok()?;
                 return list
                     .into_iter()
@@ -4493,7 +4744,7 @@ fn token_of_key(key: &str, scope: &str) -> Option<String> {
 /// 而不是伪造一个空 token 去撞上游。
 fn token_of(scope: &str) -> Option<String> {
     match scope {
-        "qoder-cn" | "qoder-global" => {
+        "qoder-cn" => {
             let list = crate::modules::qoder_accounts::list_all().ok()?;
             list.into_iter()
                 .filter(|a| format!("qoder-{}", a.region.as_str()) == scope && a.is_usable())
@@ -4886,10 +5137,10 @@ mod selftest_probe {
     #[ignore]
     async fn probe_guide_selftest() {
         let v = selftest(None, None).await;
-        eprintln!("ok={}", v.get("ok").and_then(Value::as_bool).unwrap_or(false));
+        crate::logc!("ok={}", v.get("ok").and_then(Value::as_bool).unwrap_or(false));
         if let Some(steps) = v.get("steps").and_then(Value::as_array) {
             for s in steps {
-                eprintln!(
+                crate::logc!(
                     "  [{}] {} — {}",
                     if s.get("ok").and_then(Value::as_bool).unwrap_or(false) { "✓" } else { "✗" },
                     s.get("label").and_then(Value::as_str).unwrap_or(""),
@@ -4897,7 +5148,7 @@ mod selftest_probe {
                 );
             }
         }
-        eprintln!(
+        crate::logc!(
             "模型数={:?}",
             v.pointer("/models/count").and_then(Value::as_u64)
         );
@@ -5401,5 +5652,290 @@ mod leak_echo_tests {
         let out = lift_qoder_leaked_calls(v, &tools);
         assert_eq!(out["choices"][0]["message"]["content"], "今天天气不错");
         assert!(out["choices"][0]["message"].get("tool_calls").is_none());
+    }
+}
+
+/// `last_user_question` 的剥离回归：2026-12-06 用户实测「问题列显示
+/// `<system-reminder>…`」—— Trae 垫的上下文包装块被当成了问题本身。
+/// 样本形状全部取自 `gateway-last-request.json` 的真实落盘。
+#[cfg(test)]
+mod question_extract_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn req_with_user_messages(contents: Value) -> Value {
+        // contents: 数组，元素是字符串（content 直接用）或块数组（原样塞给 content）
+        let msgs: Vec<Value> = contents
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                if c.is_string() {
+                    json!({ "role": "user", "content": c.as_str().unwrap() })
+                } else {
+                    json!({ "role": "user", "content": c })
+                }
+            })
+            .collect();
+        json!({ "model": "m", "messages": msgs })
+    }
+
+    /// 最后一条 user 消息整条是 system-reminder（0:08「分析项目」的真实形态）：
+    /// 必须往前找到真正的问题，而不是显示 reminder 前缀。
+    #[test]
+    fn reminder_only_message_falls_back_to_older_question() {
+        let req = req_with_user_messages(json!([
+            "对 d:\\workspace\\twin-switch 项目做一次全面结构分析",
+            [{ "type": "text", "text": "<system-reminder>\nAGENTS.md 规则……（一万字）\n</system-reminder>" }]
+        ]));
+        assert_eq!(
+            last_user_question(&req).unwrap(),
+            "对 d:\\workspace\\twin-switch 项目做一次全面结构分析"
+        );
+    }
+
+    /// 工具往返被用户打断：最后一条是「中断提示 + reminder」，同样要往前找。
+    #[test]
+    fn interrupted_wrapper_message_falls_back_to_older_question() {
+        let req = req_with_user_messages(json!([
+            "我想在控制台调试窗口里看到下游客户端字段",
+            "[Request interrupted by user for tool use]\n<system-reminder>\nThe user interrupted the previous response during tool execution.\n</system-reminder>"
+        ]));
+        assert_eq!(
+            last_user_question(&req).unwrap(),
+            "我想在控制台调试窗口里看到下游客户端字段"
+        );
+    }
+
+    /// Trae 的 `<user_input>` 包装：多段同文 + `[Request interrupted by user]`
+    /// 夹在中间（2026-12-06 00:45 真实样本）→ 取最后一段的内文。
+    #[test]
+    fn user_input_tag_takes_last_segment() {
+        let req = req_with_user_messages(json!([
+            "<user_input>分析</user_input>\n[Request interrupted by user]\n<user_input>分析</user_input>"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "分析");
+    }
+
+    /// 单段 `<user_input>`（段内有空白）同样取内文；旧的中断提示变体也通配。
+    #[test]
+    fn user_input_single_segment_and_generic_interrupt_notice() {
+        let req = req_with_user_messages(json!([
+            "[Request interrupted by user]\n<user_input> 帮我跑下测试 </user_input>"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "帮我跑下测试");
+    }
+
+    /// WorkBuddy 的 `<session>` 包装（2026-12-06 00:55 真实样本）：取内文；
+    /// 多段时取最后一段。
+    #[test]
+    fn session_tag_takes_inner_text() {
+        let req = req_with_user_messages(json!(["<session> 分析项目 </session>"]));
+        assert_eq!(last_user_question(&req).unwrap(), "分析项目");
+
+        let req = req_with_user_messages(json!([
+            "<session>分析</session>\n<session>分析项目</session>"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "分析项目");
+    }
+
+    /// CodeBuddy 垫的 `<user_info>` 环境信息块（2026-12-06 01:5x 真实样本）：
+    /// 真问题跟在块后面，剥掉后取正文；整条只有块时回退更早的消息。
+    #[test]
+    fn user_info_block_is_stripped() {
+        let req = req_with_user_messages(json!([
+            "<user_info>\nOS Version: win32\nShell: PowerShell (Windows)\nWorkspace Folder: d:/workspace/twin-switch\n</user_info>\n分析项目"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "分析项目");
+
+        let req = req_with_user_messages(json!([
+            "真问题",
+            "<user_info>OS Version: win32</user_info>"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "真问题");
+    }
+
+    /// Qoder 的「User: 」说话人前缀（2026-12-06 真实样本）：剥掉前缀取真问题。
+    #[test]
+    fn qoder_user_prefix_is_stripped() {
+        let req = req_with_user_messages(json!(["User: 分析项目2"]));
+        assert_eq!(last_user_question(&req).unwrap(), "分析项目2");
+
+        // 全角冒号变体 + 混在标签内文里同样剥
+        let req = req_with_user_messages(json!(["<session> User：分析项目2 </session>"]));
+        assert_eq!(last_user_question(&req).unwrap(), "分析项目2");
+    }
+
+    /// Qoder 的转录重放形态（2026-12-06 01:59 真实样本，msgs=2）：往轮对话以纯文本
+    /// 重放，真输入是最后一条 User 行；多轮转录取最后一条，空行内容跳过。
+    #[test]
+    fn transcript_takes_last_user_line() {
+        let req = req_with_user_messages(json!([
+            "分析项目2\nUser: 继续\nAssistant: 项目自昨天生成分析报告后没有代码改动，已有一份完整的分析报告"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "继续");
+
+        let req = req_with_user_messages(json!([
+            "User: 分析项目2\nAssistant: 报告已生成\nUser: 继续\nAssistant: 好的\nUser: \nAssistant: 需要我做什么"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "继续", "多轮转录取最后一条非空 User 行");
+    }
+
+    /// `<user_input>` 没有闭标签时不误吞：按普通文本兜底（剥完还有正文就显示）。
+    #[test]
+    fn unclosed_user_input_falls_back_to_plain_text() {
+        let req = req_with_user_messages(json!(["<user_input>没有闭合标签的问题"]));
+        assert_eq!(
+            last_user_question(&req).unwrap(),
+            "<user_input>没有闭合标签的问题"
+        );
+    }
+
+    /// reminder 垫在问题后面 / 前面但不占整条：剥掉后取剩下的正文。
+    #[test]
+    fn reminder_pads_are_stripped_around_real_question() {
+        let req = req_with_user_messages(json!([
+            "<system-reminder>\n用户打开了 package.json\n</system-reminder>\n先修复 last_user_question 的剥离逻辑\n<system-reminder>\n工作区规则……\n</system-reminder>"
+        ]));
+        assert_eq!(
+            last_user_question(&req).unwrap(),
+            "先修复 last_user_question 的剥离逻辑"
+        );
+    }
+
+    /// 块数组里 reminder 块 + 真问题块共存（00:09 子代理请求的真实形态）：
+    /// 剥掉 reminder 块后取同条消息里的真问题，而不是回退到更早的消息。
+    #[test]
+    fn reminder_block_plus_question_block_takes_question() {
+        let req = req_with_user_messages(json!([
+            [
+                { "type": "text", "text": "<system-reminder>\nAGENTS.md 规则……（一万字）\n</system-reminder>" },
+                { "type": "text", "text": "对项目做全面结构分析，输出 600 字内" }
+            ]
+        ]));
+        assert_eq!(
+            last_user_question(&req).unwrap(),
+            "对项目做全面结构分析，输出 600 字内"
+        );
+    }
+
+    /// reminder 只有开标签没有闭标签（落盘样本截断的形态）：开标签之后全扔。
+    #[test]
+    fn unclosed_reminder_is_dropped_to_the_end() {
+        let req = req_with_user_messages(json!([
+            "<system-reminder>\n<rules>没有闭合标签的一万字规则……"
+        ]));
+        assert_eq!(last_user_question(&req), None, "剥完整条为空 ⇒ 没有可显示的问题");
+    }
+
+    /// 多段 reminder 逐个挖掉；reminder 之外的正文保留。
+    #[test]
+    fn multiple_reminders_are_all_removed() {
+        let req = req_with_user_messages(json!([
+            "<system-reminder>a</system-reminder>问题正文<system-reminder>b</system-reminder>尾部"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "问题正文尾部");
+    }
+
+    /// `<user_query>` 标签路径不受影响（老行为回归）。
+    #[test]
+    fn user_query_tag_still_wins() {
+        let req = req_with_user_messages(json!([
+            "<user_info>账号信息……</user_info>\n<user_query>真正的问题</user_query>"
+        ]));
+        assert_eq!(last_user_question(&req).unwrap(), "真正的问题");
+    }
+
+    /// 普通纯文本问题原样保留（120 字截断仍生效）。
+    #[test]
+    fn plain_question_and_120_char_cap() {
+        let req = req_with_user_messages(json!(["你好"]));
+        assert_eq!(last_user_question(&req).unwrap(), "你好");
+
+        let long = "啊".repeat(300);
+        let req = req_with_user_messages(json!([long]));
+        assert_eq!(last_user_question(&req).unwrap().chars().count(), 120);
+    }
+
+    /// tool_result 消息照旧跳过（老行为回归）。
+    #[test]
+    fn tool_result_messages_are_skipped() {
+        let req = json!({
+            "model": "m",
+            "messages": [
+                { "role": "user", "content": "真问题" },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "content": "工具回传……" }
+                ]}
+            ]
+        });
+        assert_eq!(last_user_question(&req).unwrap(), "真问题");
+    }
+}
+
+/// `classify_downstream` 的识别回归：样本全部来自 `gateway-http.log` 的
+/// ua=/hdrs= 真实采样（2026-12-05/06）。
+#[cfg(test)]
+mod downstream_classify_tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    fn classify(ua: &str, headers: &[(&str, &str)]) -> String {
+        let mut h = HeaderMap::new();
+        for (k, v) in headers {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                axum::http::HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        classify_downstream(ua, &h)
+    }
+
+    /// Qoder：undici 默认 UA + 浏览器系提示头；session-id 缺席也要认（首条请求形态）。
+    #[test]
+    fn qoder_is_undici_with_browser_hints() {
+        assert_eq!(
+            classify("undici", &[("sec-fetch-mode", "cors"), ("accept-language", "zh-CN")]),
+            "qoder",
+            "全量样本都带 sec-fetch-mode，是主信号"
+        );
+        assert_eq!(
+            classify("undici", &[("sec-fetch-mode", "cors"), ("session-id", "abc")]),
+            "qoder",
+            "带 session-id 的完整形态同样命中"
+        );
+    }
+
+    /// 裸 undici（纯 Node 脚本，无浏览器系头）不冒认 Qoder，走兜底留痕。
+    #[test]
+    fn bare_undici_stays_undici() {
+        assert_eq!(classify("undici", &[]), "undici");
+        assert_eq!(classify("undici", &[("session-id", "abc")]), "undici");
+    }
+
+    /// Trae：裸 hertz + acl-token / x-ahanet 特征头（2026-12-05 采样）。
+    #[test]
+    fn trae_is_hertz_with_ahanet_headers() {
+        assert_eq!(
+            classify("hertz", &[("acl-token", "t")]),
+            "trae",
+            "acl-token 单独命中"
+        );
+        assert_eq!(
+            classify("hertz", &[("x-ahanet-timeout", "60")]),
+            "trae",
+            "x-ahanet-* 前缀命中"
+        );
+        assert_eq!(classify("hertz", &[]), "hertz", "裸 hertz 不冒认");
+    }
+
+    /// 自报家门的 UA 与未知 UA 兜底（老行为回归）。
+    #[test]
+    fn self_reporting_and_fallback() {
+        assert_eq!(classify("VSCode/1.107.1 CodeBuddy/4.12", &[]), "codebuddy");
+        assert_eq!(classify("WorkBuddy/1.2.3", &[]), "workbuddy");
+        assert_eq!(classify("claude-cli/2.0 (linux)", &[]), "claude-code");
+        assert_eq!(classify("SomeClient/9.9", &[]), "SomeClient/9.9");
+        assert_eq!(classify("", &[]), "unknown");
     }
 }

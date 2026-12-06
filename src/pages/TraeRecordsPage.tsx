@@ -1418,7 +1418,7 @@ export default function TraeRecordsPage() {
             variant="ghost"
             size="sm"
             className="h-6 gap-1 px-2 text-xs"
-            onClick={() => navigate("/settings#data-paths")}
+            onClick={() => navigate("/settings?t=paths#data-paths")}
             title="到「设置 → 数据目录」把导出目录换到别的盘"
           >
             <FolderCog className="size-3.5" />改目录

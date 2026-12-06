@@ -29,6 +29,7 @@
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::modules::config::{self, http_request, now_ms};
@@ -867,7 +868,7 @@ async fn post_with_account(account: &Value, url: &str, body: Value) -> Value {
     let headers = resource_auth_headers(account, base);
     let mut response = http_request(url, "POST", Some(body.clone()), Some(&headers)).await;
     if std::env::var("WB_CREDITS_DEBUG").is_ok() {
-        eprintln!(
+        crate::logc!(
             "[credits] POST {url} -> {}",
             &serde_json::to_string(&response)
                 .unwrap_or_default()
@@ -1420,6 +1421,32 @@ pub async fn query_all(force: bool) -> Value {
     }
 
     let at = now_ms();
+    if force {
+        // 真实查询的控制台对账：三家共用 `[额度]` 前缀与同一格式
+        // （2026-12-06 用户要求「获取真实额度时打印控制台日志」）。
+        // 缓存命中（force=false）不打，不然采样每 30 分钟刷一屏。
+        for item in &items {
+            let name = item
+                .get("account")
+                .and_then(|a| a.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let remaining = item.get("totalRemaining").and_then(Value::as_f64).unwrap_or(0.0);
+            let packs = item.get("activePackageCount").and_then(Value::as_u64).unwrap_or(0);
+            let soonest = item
+                .get("soonestExpireAt")
+                .and_then(Value::as_i64)
+                .map(|ms| format!("，最早 {} 到期", config::fmt_local_ms(ms)))
+                .unwrap_or_default();
+            crate::logc!("[额度] WorkBuddy {name}：{remaining:.2} 分，{packs} 个有效积分包{soonest}");
+        }
+        for e in &errors {
+            let name = e.get("name").and_then(Value::as_str).unwrap_or("?");
+            let err = e.get("error").and_then(Value::as_str).unwrap_or("查询失败");
+            crate::logc!("[额度] WorkBuddy {name}：查询失败（{err}）");
+        }
+    }
+
     let fresh = Cache {
         at,
         items: items.clone(),
@@ -1447,6 +1474,84 @@ pub async fn query_one(id: &str) -> Value {
 pub fn invalidate() {
     let mut guard = cache().lock().unwrap();
     *guard = None;
+}
+
+// ---------------------------------------------------------------------------
+// 网关自动补数：让「积分最早过期」排序不因缓存缺失而静默退化
+// ---------------------------------------------------------------------------
+
+/// 缓存超过该时长才算「不可信」（比 `CACHE_TTL_MS` 宽：全量查询是串行联网，
+/// 不能每个 UI 轮询都拉一次）。
+const AUTO_REFRESH_STALE_MS: i64 = 30 * 60 * 1000;
+/// 两次自动补数**尝试**之间的最小间隔：失败也不会每个请求都重试（上游对同 IP 有频控）。
+const AUTO_REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
+
+static AUTO_INFLIGHT: AtomicBool = AtomicBool::new(false);
+static AUTO_LAST_ATTEMPT: AtomicI64 = AtomicI64::new(0);
+
+/// 缓存是否已经「不可信」：缺失，或最后查询时间超过 `max_age_ms`。
+pub fn stale_beyond(max_age_ms: i64) -> bool {
+    match current_cache() {
+        None => true,
+        Some(c) => now_ms() - c.at > max_age_ms,
+    }
+}
+
+/// 积分缓存缺失/过期时，在后台线程补一次全量查询（**非阻塞**，同一时刻最多一个）。
+///
+/// ## 为什么必须有这个
+///
+/// WorkBuddy 的「积分到期」只来自「查额度」写下的缓存（[`cached`]），Trae/Qoder
+/// 却是直接读账号档的实时数据。网关的「最早过期」排序拿不到 WB 的到期时，
+/// 会把它退回「登录态到期」（远期）排到最后 —— 用户看到的正是
+/// 「WB 的积分今天 08:00 就过期，怎么一直用别的号」（2026-12-06 实测）。
+///
+/// 所以在**网关选号路径**与**账号池命令**入口调用这里：缓存不可信就拉起后台
+/// 查询。注意本轮请求**仍用旧数据**（选号不能停下来等联网），后续轮询自动跟上。
+///
+/// 返回 `true` = 这次真的拉起了一个后台刷新。
+pub fn spawn_auto_refresh_if_stale() -> bool {
+    // 没有账号就别拉线程了（空查询既浪费又会在缓存里盖上一个「刚查过」的假时间戳）。
+    if collect_accounts().is_empty() {
+        return false;
+    }
+    if !stale_beyond(AUTO_REFRESH_STALE_MS) {
+        return false;
+    }
+    // 抢占式记时间：并发调用最多放行一个，剩下的直接走人。
+    let now = now_ms();
+    let last = AUTO_LAST_ATTEMPT.load(Ordering::Relaxed);
+    if now - last < AUTO_REFRESH_RETRY_MS {
+        return false;
+    }
+    if AUTO_LAST_ATTEMPT
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return false;
+    }
+    if AUTO_INFLIGHT.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("wb-credits-autorefresh".into())
+        .spawn(|| {
+            // 独立 current_thread runtime：不占调用方（tauri 命令 / 网关请求）的执行器，
+            // 网关停掉它也能把查询跑完并落盘。
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let _ = rt.block_on(query_all(true));
+            }
+            AUTO_INFLIGHT.store(false, Ordering::Relaxed);
+        })
+        .is_ok();
+    if !spawned {
+        // 拉不起线程就把闸门放开，下次调用还能重试。
+        AUTO_INFLIGHT.store(false, Ordering::Relaxed);
+    }
+    spawned
 }
 
 #[cfg(test)]
@@ -1747,14 +1852,14 @@ mod refresh_export_probe {
     fn probe_token_info_has_refresh() {
         let accs = crate::modules::workbuddy_vault::load_accounts();
         let Some(first) = accs.first() else {
-            eprintln!("账号库为空，跳过");
+            crate::logc!("账号库为空，跳过");
             return;
         };
         let id = crate::modules::workbuddy_vault::account_id(first);
         match account_token_info(&id) {
             Ok(v) => {
                 let rt = v.get("refreshToken").and_then(Value::as_str);
-                eprintln!(
+                crate::logc!(
                     "[probe] uid={:?} source={:?} access长度={:?} refresh={:?}",
                     v.get("uid").and_then(Value::as_str),
                     v.get("source").and_then(Value::as_str),
@@ -1766,7 +1871,7 @@ mod refresh_export_probe {
                     "明文账号应能导出 refresh token"
                 );
             }
-            Err(e) => eprintln!("[probe] 读取失败：{e}"),
+            Err(e) => crate::logc!("[probe] 读取失败：{e}"),
         }
     }
 }

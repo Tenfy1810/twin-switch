@@ -98,6 +98,43 @@ fn save_exe_cache(p: &Path) {
     );
 }
 
+/// 把「安装根启动器」候选提升到 5.12+ 的**版本化主程序**。
+///
+/// 5.12+ 客户端结构变了：安装根的 `WorkBuddy.exe` 只是引导器，真正的主程序在
+/// `versions\<版本>\WorkBuddy-app.exe`（2026-12-07 实测 5.12.3）。直接启动主程序
+/// 与官方入口等价，且界面/日志里显示的路径与任务管理器里看到的一致；
+/// 没有 `versions` 目录（老版客户端）就原样返回。
+///
+/// 版本目录名按位段比较（`5.10.0` > `5.9.9`，字符串比较会错）。
+fn prefer_versioned_exe(candidate: &Path) -> PathBuf {
+    let Some(root) = candidate.parent() else {
+        return candidate.to_path_buf();
+    };
+    let Ok(rd) = std::fs::read_dir(root.join("versions")) else {
+        return candidate.to_path_buf();
+    };
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for e in rd.flatten() {
+        let app = e.path().join("WorkBuddy-app.exe");
+        if !app.is_file() {
+            continue;
+        }
+        let key: Vec<u64> = e
+            .file_name()
+            .to_string_lossy()
+            .split('.')
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if key.is_empty() {
+            continue;
+        }
+        if best.as_ref().map_or(true, |(bk, _)| key > *bk) {
+            best = Some((key, app));
+        }
+    }
+    best.map(|(_, p)| p).unwrap_or_else(|| candidate.to_path_buf())
+}
+
 /// 探测 WorkBuddy 可执行文件 —— **唯一出口**，顺序即优先级：
 ///
 /// 1. **用户在设置里手动指定**的路径（`settings.json` 的 `workbuddyExe`；
@@ -111,8 +148,13 @@ pub fn resolve_exe() -> Option<PathBuf> {
     if let Some(p) = settings::workbuddy_exe_override() {
         return Some(p);
     }
+    // 缓存可能是旧版探测留下的根启动器路径：提升到版本化主程序后再用。
     if let Some(cached) = load_exe_cache() {
-        return Some(cached);
+        let exe = prefer_versioned_exe(&cached);
+        if exe != cached {
+            save_exe_cache(&exe);
+        }
+        return Some(exe);
     }
     let name = workbuddy_auth::WINDOWS_IMAGE_NAMES[0];
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -128,8 +170,9 @@ pub fn resolve_exe() -> Option<PathBuf> {
     }
     for c in candidates {
         if c.exists() {
-            save_exe_cache(&c);
-            return Some(c);
+            let exe = prefer_versioned_exe(&c);
+            save_exe_cache(&exe);
+            return Some(exe);
         }
     }
     // 兜底：问一次**正在跑的进程**（Electron 多进程，取第一个读得到路径的那条）。
@@ -636,6 +679,41 @@ mod tests {
     fn image_names_covers_workbuddy() {
         let names = image_names();
         assert!(names.iter().any(|n| n == "WorkBuddy"), "{names:?}");
+    }
+
+    /// 5.12+ 版本化结构：根启动器候选要提升到 `versions\<最新>\WorkBuddy-app.exe`。
+    #[test]
+    fn prefer_versioned_exe_picks_newest_version_dir() {
+        // std 自造临时目录：tempfile 不在本 crate 的 dev-deps 里。
+        let root = std::env::temp_dir().join(format!("wb-pref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let root_exe = root.join("WorkBuddy.exe");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&root_exe, b"launcher").unwrap();
+        for ver in ["5.9.0", "5.10.0", "5.12.3"] {
+            let dir = root.join("versions").join(ver);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("WorkBuddy-app.exe"), b"app").unwrap();
+        }
+        let picked = prefer_versioned_exe(&root_exe);
+        assert_eq!(
+            picked,
+            root.join("versions").join("5.12.3").join("WorkBuddy-app.exe"),
+            "位段比较必须选 5.12.3（字符串比较会误选 5.9.0）"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 没有 versions 目录（老版客户端）时原样返回，绝不把路径弄丢。
+    #[test]
+    fn prefer_versioned_exe_falls_back_to_launcher() {
+        let root = std::env::temp_dir().join(format!("wb-pref-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root_exe = root.join("WorkBuddy.exe");
+        std::fs::write(&root_exe, b"launcher").unwrap();
+        assert_eq!(prefer_versioned_exe(&root_exe), root_exe);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 分歧组键：去重、丢弃空值、没有 `diverged` 时为空。

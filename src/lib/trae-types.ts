@@ -2439,6 +2439,8 @@ export interface Overview {
 export interface OverviewReclaimCache {
   traeBytes: number;
   wbBytes: number;
+  /** Qoder 清理扫描的合计（老缓存里没有，读出来当 0）。 */
+  qoderBytes: number;
   totalBytes: number;
   /** 扫描完成时间（ms）。 */
   at: number;
@@ -2617,7 +2619,7 @@ export interface CrossWriteAccount {
   /** 目标 Trae 客户端的 key；WorkBuddy 侧是空串。 */
   clientKey: string;
   /**
-   * `clientKey` 对应的**客户端显示名**（`Trae CN（国内版）` / `Trae（国际版）` / `WorkBuddy`）。
+   * `clientKey` 对应的**客户端显示名**（`Trae CN（国内版）` / `WorkBuddy`；国际版已下线）。
    *
    * ⚠️ 必须与账号名分开给：**Trae CN 与 TRAE SOLO CN 是两个客户端**，本机 3 个 uid 在两个
    * 客户端下各有一份（实测），混在一个账号下拉里既分不清、也选不对（见 [`crossKeyOf`]）。
@@ -2833,10 +2835,9 @@ export interface SettingsSnapshot {
   /** 手动指定的 WorkBuddy 主程序路径（空串 = 没指定，走自动探测）。 */
   workbuddyExe: string;
   /**
-   * 手动指定的 Qoder 主程序路径：`cn | global → 绝对路径`（空 = 走自动探测）。
-   *
-   * ⚠️ 两个区域的程序名不同（`Qoder CN.exe` / `Qoder.exe`），后端保存时会按区域校验，
-   * 填另一个版本的路径会被拒绝 —— 否则「切换国内版」会去启动国际版。
+   * 手动指定的 Qoder 主程序路径：`cn → 绝对路径`（空 = 走自动探测）。
+   * 国际版已下线（2026-12-07 用户要求），界面上只填国内版；旧设置里遗留的
+   * `global` 键会被后端保留但不再使用。
    */
   qoderExe: Record<string, string>;
   /**
@@ -2846,6 +2847,12 @@ export interface SettingsSnapshot {
    * 所以这里显示的路径就是「点了按钮要启动的那个」，不会两处不同源。
    */
   workbuddyDetected: string | null;
+  /**
+   * 自动探测到的 Qoder 主程序（2026-12-07 补——之前 Qoder 卡从不显示探测结果）。
+   * 与 `launch_desktop` 同一出口（`resolve_desktop`）：手动指定 → install.ini → 启动器兜底。
+   * 国际版已下线，只有国内版一个键。
+   */
+  qoderDetected: { cn: string | null };
 }
 
 /** `trae_backup_inspect` 的返回：一批备份能不能还原、省了多少。 */

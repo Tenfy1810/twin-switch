@@ -742,7 +742,7 @@ export function qoderSessionPackPreview(zipPath: string): Promise<SessionPackPre
   return call("qoder_session_pack_preview", { zipPath });
 }
 
-/** 导入 Qoder 会话包到指定版本（`region` = `cn` / `global`）。 */
+/** 导入 Qoder 会话包到指定版本（`region` = `cn`；国际版已下线）。 */
 export function qoderSessionPackImport(
   zipPath: string,
   region: string,
@@ -842,7 +842,7 @@ export function traeImportRun(
 /**
  * 把「已并入该客户端」的客户端账号库里的账号一并带入。
  *
- * 2026-10 官方把 TRAE SOLO 并进 Trae 时（国内版 → `trae-cn`，国际版 → `trae-intl`）
+ * 2026-10 官方把 TRAE SOLO 并进 Trae 时（国内版 → `trae-cn`）
  * 只搬了程序与会话，**本工具自己的账号库官方不会碰** ⇒ SOLO 下备份过的账号在承载方
  * 下看不见、切不过去。
  * `dryRun` 只预演（列出会搬哪些），一个字节都不写。
@@ -1403,8 +1403,8 @@ export function traeWbCleanupEmptyTrash(): Promise<{
  * ⚠️ **会如实报错**：「文件不存在」= 全新安装 = 默认值；「文件在但坏了」= 抛错。
  *    调用方不能把失败当成「用了默认值」——那会让用户以为自己的设置被重置了。
  */
-/** 取「正在运行的 Qoder」主程序路径（设置页「用运行中的」，按区域分开）。 */
-export function qoderExeFromRunning(region: "cn" | "global"): Promise<{
+/** 取「正在运行的 Qoder」主程序路径（设置页「用运行中的」；国际版已下线，只有国内版）。 */
+export function qoderExeFromRunning(region: "cn"): Promise<{
   ok: boolean;
   region: string;
   path: string;
@@ -2363,8 +2363,9 @@ export function appOverviewCached(): Promise<OverviewCache> {
 export function appOverviewSaveReclaim(
   traeBytes: number,
   wbBytes: number,
+  qoderBytes: number,
 ): Promise<OverviewReclaimCache> {
-  return call("app_overview_save_reclaim", { traeBytes, wbBytes });
+  return call("app_overview_save_reclaim", { traeBytes, wbBytes, qoderBytes });
 }
 
 /** 可查询积分的账号清单（只读）。 */
@@ -2469,6 +2470,16 @@ export async function gatewayStatus(): Promise<unknown> {
 
 export async function gatewayPool(): Promise<unknown> {
   return invoke("gateway_pool");
+}
+
+/** 实时日志窗口：增量拉核心层控制台日志（`since` 传上轮返回的 next）。 */
+export interface ConsoleLogs {
+  lines: string[];
+  next: number;
+}
+
+export async function gatewayConsoleLogs(since: number): Promise<ConsoleLogs> {
+  return invoke("gateway_console_logs", { since });
 }
 
 /** 积分共享的选号策略。 */
@@ -2897,10 +2908,10 @@ export async function qoderAccountSwitch(
 }
 
 
-/// 从本机 Qoder 客户端导入登录态 —— 自动识别国内版 / 国际版，各写各的库。
+/// 从本机 Qoder 客户端导入登录态（国际版已下线，只扫国内版）。
 export async function qoderImportLocal(): Promise<
   Record<
-    "cn" | "global",
+    "cn",
     {
       imported: number;
       updated: number;
@@ -2970,7 +2981,7 @@ export async function qoderSessionDetail(
   return invoke("qoder_session_detail", { region, sessionId });
 }
 
-export async function qoderSessionsCounts(): Promise<Record<"cn" | "global", number>> {
+export async function qoderSessionsCounts(): Promise<{ cn: number }> {
   return invoke("qoder_sessions_counts");
 }
 
@@ -3040,11 +3051,11 @@ export interface QoderMachineStatus {
   machineToken: boolean;
   machineType: boolean;
   machineId: boolean;
-  autoMachineId: { cn: string | null; global: string | null };
+  autoMachineId: { cn: string | null };
   hostname: string;
   machineOs: string;
   /** 这份身份从哪来：config（抓包/导入）/ umid（本机客户端现取）。 */
-  source?: { cn: "config" | "umid" | null; global: "config" | "umid" | null };
+  source?: { cn: "config" | "umid" | null };
   /** 客户端版本（`cosy-version` 实际会发的值）。 */
   clientVersion?: string | null;
   /** 现取通道诊断：组件路径、是否跑通、失败原因。 */
@@ -3246,6 +3257,8 @@ export async function qoderHomeSummary(): Promise<{
   credits: number | null;
   /** 有额度账号里最近一次积分更新时间（ms）；没有任何已知额度时为 null。 */
   creditsUpdatedAt: number | null;
+  /** 有额度账号里最早的未过期额度到期时间（ms）；没有或不限期时为 null。 */
+  creditsExpireAt: number | null;
   regions: { region: string; label: string; accounts: number; usable: number; credits: number | null; hasClient: boolean }[];
   sessions: Record<string, number>;
   running: boolean;
@@ -3273,6 +3286,8 @@ export async function qoderCleanupScan(): Promise<{
       isTrash?: boolean;
     }[];
   }[];
+  trash: { path: string; bytes: number; items: number };
+  totals: { count: number; bytes: number; recommendedCount: number; recommendedBytes: number };
 }> {
   return invoke("qoder_cleanup_scan");
 }

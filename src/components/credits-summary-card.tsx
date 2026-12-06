@@ -67,6 +67,11 @@ type PlatformStat = {
   total: number;
   /** 该平台最近一次数据更新时间；null = 没有可靠的时间信息。 */
   updatedAt: number | null;
+  /**
+   * 平台内最近一个未过期的到期时间（不分 7 天窗）；
+   * null = 没有到期记录（Qoder 按周期重置，恒为 null）。
+   */
+  soonAt: number | null;
 };
 
 type TodayPlatform = { income: number | null; expense: number | null };
@@ -133,6 +138,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
     let sum = 0;
     let known = false;
     let updatedAt: number | null = null;
+    let traeSoon: number | null = null;
     for (const a of accounts) {
       if (typeof a.updatedAt === "number" && a.updatedAt > 0 && (updatedAt === null || a.updatedAt > updatedAt)) {
         updatedAt = a.updatedAt;
@@ -142,6 +148,10 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
         known = true;
       }
       for (const p of a.packs ?? []) {
+        // 平台级「最近到期」：不限 7 天窗，只要有剩余且没过期就算
+        if (typeof p.expire_at === "number" && p.expire_at > now && p.remaining > 0) {
+          if (traeSoon === null || p.expire_at < traeSoon) traeSoon = p.expire_at;
+        }
         if (
           typeof p.expire_at === "number" &&
           p.expire_at > now &&
@@ -157,7 +167,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
         }
       }
     }
-    perPlatform.trae = { known, total: sum, updatedAt };
+    perPlatform.trae = { known, total: sum, updatedAt, soonAt: traeSoon };
     bumpPlatformAt("trae", updatedAt);
     if (known) {
       totalValue += sum;
@@ -171,6 +181,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
     let sum = 0;
     let known = false;
     let updatedAt: number | null = null;
+    let wbSoon: number | null = null;
     for (const a of accounts) {
       if (typeof a.updatedAt === "number" && a.updatedAt > 0 && (updatedAt === null || a.updatedAt > updatedAt)) {
         updatedAt = a.updatedAt;
@@ -178,6 +189,10 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
       if (typeof a.totalRemaining === "number" && Number.isFinite(a.totalRemaining)) {
         sum += a.totalRemaining;
         known = true;
+      }
+      // 平台级「最近到期」：soonestExpireAt 是该账号还有剩余的包里最早的到期时间
+      if (typeof a.soonestExpireAt === "number" && a.soonestExpireAt > now) {
+        if (wbSoon === null || a.soonestExpireAt < wbSoon) wbSoon = a.soonestExpireAt;
       }
       if (typeof a.expiringSoonRemaining === "number" && a.expiringSoonRemaining > 0) {
         expiringValue += a.expiringSoonRemaining;
@@ -189,7 +204,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
         }
       }
     }
-    perPlatform.workbuddy = { known, total: sum, updatedAt };
+    perPlatform.workbuddy = { known, total: sum, updatedAt, soonAt: wbSoon };
     bumpPlatformAt("workbuddy", updatedAt);
     if (known) {
       totalValue += sum;
@@ -197,7 +212,7 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
     }
   }
 
-  // Qoder：首页概况里的缓存总额（周期重置，无到期概念）；时间取后端汇总的最近积分更新。
+  // Qoder：首页概况里的缓存总额；账号额度有到期时间（不限期的账号落库时已清成 null）。
   {
     const credits = data.qoder?.credits;
     const known = typeof credits === "number" && Number.isFinite(credits);
@@ -205,7 +220,11 @@ function summarize(data: Awaited<ReturnType<typeof gather>>): Summary {
       typeof data.qoder?.creditsUpdatedAt === "number" && data.qoder.creditsUpdatedAt > 0
         ? data.qoder.creditsUpdatedAt
         : null;
-    perPlatform.qoder = { known, total: known ? (credits as number) : 0, updatedAt };
+    const soon =
+      typeof data.qoder?.creditsExpireAt === "number" && data.qoder.creditsExpireAt > now
+        ? data.qoder.creditsExpireAt
+        : null;
+    perPlatform.qoder = { known, total: known ? (credits as number) : 0, updatedAt, soonAt: soon };
     bumpPlatformAt("qoder", updatedAt);
     if (known) {
       totalValue += credits as number;
@@ -428,6 +447,7 @@ export function CreditsSummaryCard() {
                   <TableHead className="h-8 px-2 text-right text-xs">占比</TableHead>
                   <TableHead className="h-8 px-2 text-right text-xs">今日获取</TableHead>
                   <TableHead className="h-8 px-2 text-right text-xs">今日消耗</TableHead>
+                  <TableHead className="h-8 px-2 text-right text-xs">最近到期</TableHead>
                   <TableHead className="h-8 px-2 text-right text-xs">数据时间</TableHead>
                 </TableRow>
               </TableHeader>
@@ -435,7 +455,7 @@ export function CreditsSummaryCard() {
                 {loading
                   ? PLATFORM_ORDER.map((p) => (
                       <TableRow key={p.key}>
-                        <TableCell className="h-9 px-2 py-1.5" colSpan={6}>
+                        <TableCell className="h-9 px-2 py-1.5" colSpan={7}>
                           <Skeleton className="h-4 w-full max-w-md" />
                         </TableCell>
                       </TableRow>
@@ -471,6 +491,9 @@ export function CreditsSummaryCard() {
                             )}
                           </TableCell>
                           <TableCell className="h-9 px-2 py-1.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                            {st?.soonAt ? fmtTime(st.soonAt) : "—"}
+                          </TableCell>
+                          <TableCell className="h-9 px-2 py-1.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
                             {st?.updatedAt ? fmtTime(st.updatedAt) : "—"}
                           </TableCell>
                         </TableRow>
@@ -480,6 +503,7 @@ export function CreditsSummaryCard() {
             </Table>
             <p className="mt-1.5 text-[11px] text-muted-foreground/70">
               余额与占比来自各平台缓存；今日获取 / 消耗为快照差值，今日无快照记录时显示 —。
+              最近到期为该平台未过期积分包里最早的到期时间（Qoder 取账号额度的到期时间，「不限期」显示 —）。
             </p>
           </div>
           </>

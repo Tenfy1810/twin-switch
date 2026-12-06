@@ -20,9 +20,10 @@
 //!
 //! ## 区域绑定
 //!
-//! 设备身份与区域绑定：国内版用 `com.qodercn` / `Qoder CN`，国际版用 `com.qoder` / `Qoder`。
-//! 参考实现给组件传的**环境号**分别是 `0`（国内）与 `3`（国际），本模块照抄。
-//! 两侧都装了时各自优先自己那个 —— 用错一侧会被风控拒绝。
+//! 设备身份与区域绑定：国内版用 `com.qodercn` / `Qoder CN`。参考实现给组件传的
+//! **环境号**是 `0`（国内），本模块照抄。
+//! 国际版已下线（2026-12-07）：不再认国际版目录与 `QODER_RUNTIME_INFO`，也**绝不跨区兜底**
+//! —— 用错一侧会被风控拒绝。
 //!
 //! ## 失败就如实失败
 //!
@@ -71,15 +72,13 @@ fn cache() -> &'static Mutex<HashMap<&'static str, Entry>> {
 fn key_of(region: QoderRegion) -> &'static str {
     match region {
         QoderRegion::Cn => "cn",
-        QoderRegion::Global => "global",
     }
 }
 
-/// 组件的区域环境号：国内 `0`、国际 `3`（与 Qoder-Daily 一致）。
+/// 组件的区域环境号：国内 `0`（与 Qoder-Daily 一致）。
 fn region_env(region: QoderRegion) -> &'static str {
     match region {
         QoderRegion::Cn => "0",
-        QoderRegion::Global => "3",
     }
 }
 
@@ -102,7 +101,6 @@ fn env_path(name: &str) -> Option<PathBuf> {
 fn override_exe(region: QoderRegion) -> Option<(PathBuf, String)> {
     let region_var = match region {
         QoderRegion::Cn => "QODERCN_RUNTIME_INFO",
-        QoderRegion::Global => "QODER_RUNTIME_INFO",
     };
     if let Some(p) = env_path(region_var) {
         return Some((p, format!("env:{region_var}")));
@@ -110,7 +108,7 @@ fn override_exe(region: QoderRegion) -> Option<(PathBuf, String)> {
     env_path("QODER_UMID_PATH").map(|p| (p, "env:QODER_UMID_PATH".into()))
 }
 
-/// 候选安装目录（**本区域优先**，再退到另一区域）。
+/// 候选安装目录（国际版已下线，只认国内版目录，**绝不跨区兜底**）。
 fn install_roots(region: QoderRegion) -> Vec<(PathBuf, String)> {
     /// 收一个候选目录（去重；同路径只留第一次）。
     fn add(out: &mut Vec<(PathBuf, String)>, p: PathBuf) {
@@ -125,10 +123,8 @@ fn install_roots(region: QoderRegion) -> Vec<(PathBuf, String)> {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
         let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
-        // 本区域优先：国内版 `Qoder CN` / `QoderCN`，国际版 `Qoder`。
         let names: &[&str] = match region {
-            QoderRegion::Cn => &["Qoder CN", "QoderCN", "Qoder"],
-            QoderRegion::Global => &["Qoder", "Qoder CN"],
+            QoderRegion::Cn => &["Qoder CN", "QoderCN"],
         };
         for name in names {
             if let Some(base) = &local {
@@ -141,13 +137,13 @@ fn install_roots(region: QoderRegion) -> Vec<(PathBuf, String)> {
                 add(&mut out, base.join(name));
             }
         }
-        // 兜底：`%LOCALAPPDATA%\Programs` 下任何名字带 qoder 的目录（安装名不规范时也能找到）。
+        // 兜底：`%LOCALAPPDATA%\Programs` 下名字带 qoder 的**国内版**目录（安装名不规范时也能找到）。
         if let Some(base) = &local {
             if let Ok(rd) = std::fs::read_dir(base.join("Programs")) {
                 for e in rd.flatten() {
                     let p = e.path();
                     let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-                    if n.contains("qoder") {
+                    if n.contains("qoder cn") || n.contains("qodercn") {
                         add(&mut out, p);
                     }
                 }
@@ -158,18 +154,16 @@ fn install_roots(region: QoderRegion) -> Vec<(PathBuf, String)> {
     #[cfg(target_os = "macos")]
     {
         let names: &[&str] = match region {
-            QoderRegion::Cn => &["Qoder CN", "Qoder"],
-            QoderRegion::Global => &["Qoder", "Qoder CN"],
+            QoderRegion::Cn => &["Qoder CN"],
         };
         for name in names {
             add(&mut out, PathBuf::from("/Applications").join(format!("{name}.app/Contents")));
         }
     }
 
-    // CLI 缓存里也可能有一份（`~/.qoder/.bin/umid-*/runtime-info`）。
+    // CLI 缓存里也可能有一份（`~/.qoder-cn/.bin/umid-*/runtime-info`）。
     let cli_home = match region {
         QoderRegion::Cn => ".qoder-cn",
-        QoderRegion::Global => ".qoder",
     };
     if let Some(home) = dirs::home_dir() {
         if let Ok(rd) = std::fs::read_dir(home.join(cli_home).join(".bin")) {
@@ -182,21 +176,14 @@ fn install_roots(region: QoderRegion) -> Vec<(PathBuf, String)> {
         }
     }
 
-    // 注册表里的安装位置 —— **装在别的盘也能找到**（本机实测：`D:\Program Files\Qoder`，
-    // 固定目录列表全落空）。顺序按区域挑一遍，同区优先。
-    let mut reg = registry::install_dirs();
-    let want_cn = matches!(region, QoderRegion::Cn);
-    reg.sort_by_key(|(_, name)| {
+    // 注册表里的安装位置 —— **装在别的盘也能找到**（本机实测：装在非系统盘，
+    // 固定目录列表全落空）。国际版已下线，只认国内版条目。
+    let reg = registry::install_dirs();
+    for (dir, name) in reg {
         let n = name.to_lowercase();
-        let is_cn = n.contains("qoder cn") || n.contains("qodercn");
-        if is_cn == want_cn {
-            0
-        } else {
-            1
+        if n.contains("qoder cn") || n.contains("qodercn") {
+            add(&mut out, dir);
         }
-    });
-    for (dir, _) in reg {
-        add(&mut out, dir);
     }
     out
 }
@@ -596,6 +583,5 @@ mod tests {
     #[test]
     fn region_env_matches_reference() {
         assert_eq!(region_env(QoderRegion::Cn), "0");
-        assert_eq!(region_env(QoderRegion::Global), "3");
     }
 }

@@ -8,10 +8,11 @@ import {
   Routes,
   useLocation,
 } from "react-router-dom";
-import { ArrowLeft, Home, MessagesSquare, Settings, Share2, Users, Wrench } from "lucide-react";
+import { Activity, Home, MessagesSquare, ScrollText, Settings, Share2, Users } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 
 import { cn } from "@/lib/utils";
+import LogsPage from "@/pages/LogsPage";
 import HomePage from "@/pages/HomePage";
 import { AppErrorBoundary } from "@/components/error-boundary";
 import AccountsHubPage from "@/pages/AccountsHubPage";
@@ -19,11 +20,6 @@ import SessionsHubPage from "@/pages/SessionsHubPage";
 import MaintenanceHubPage from "@/pages/MaintenanceHubPage";
 import TraeSwitchPage from "@/pages/TraeSwitchPage";
 import TraeRecordsPage from "@/pages/TraeRecordsPage";
-import WorkbuddyImportPage from "@/pages/WorkbuddyImportPage";
-import WorkbuddyExportPage from "@/pages/WorkbuddyExportPage";
-import WorkbuddyCleanupPage from "@/pages/WorkbuddyCleanupPage";
-import QoderCleanupPage from "@/pages/QoderCleanupPage";
-import TraeCleanupPage from "@/pages/TraeCleanupPage";
 import SettingsPage from "@/pages/SettingsPage";
 import GatewayLivePage from "@/pages/GatewayLivePage";
 import GatewayPage from "@/pages/GatewayPage";
@@ -76,21 +72,12 @@ const NAV_GROUPS: NavGroup[] = [
       { to: "/trae-records", label: "Trae 会话" },
       { to: "/workbuddy-records", label: "WorkBuddy 会话" },
       { to: "/qoder-sessions", label: "Qoder 会话" },
+      // 数据迁移及维护：本质是在三家之间搬会话/数据，收进会话管理组（用户 2026-12-06 要求）；
+      // 5 个子功能是 /migrate 页内 tab，不再各占子菜单
+      { to: "/migrate", label: "数据迁移及维护" },
     ],
   },
-  {
-    key: "maintenance",
-    label: "数据迁移及维护",
-    icon: <Wrench className="size-4" />,
-    root: "/migrate",
-    children: [
-      { to: "/workbuddy-import", label: "WorkBuddy → Trae" },
-      { to: "/workbuddy-export", label: "Trae → WorkBuddy" },
-      { to: "/workbuddy-cleanup", label: "WorkBuddy 清理" },
-      { to: "/trae-cleanup", label: "Trae 清理" },
-      { to: "/qoder-cleanup", label: "Qoder 清理" },
-    ],
-  },
+  // 侧栏不再有独立的「数据迁移及维护」入口（原平铺菜单已上移进会话管理组）
 ];
 
 /** 侧栏类别之间的小横杠（比分组标题时代的粗线更细，只做视觉分组）。 */
@@ -154,11 +141,10 @@ function SidebarLink({
 function Layout() {
   const [version, setVersion] = useState("");
   const { pathname } = useLocation();
-  /** 当前是否在某个分组里（含分组首页）—— 决定「首页」是否变成「返回」。 */
+  /** 当前是否在某个分组里（含分组首页）—— 决定该分组是否展开。 */
   const activeGroup = NAV_GROUPS.find(
     (g) => pathname === g.root || g.children.some((c) => c.to === pathname),
   );
-  const inGroup = Boolean(activeGroup);
   const hasUnifiedTitleBar =
     typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh");
 
@@ -208,13 +194,9 @@ function Layout() {
           className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto"
           aria-label="主导航"
         >
-          {/* 在分组内时，「首页」变成「返回」—— 一眼就知道能退回上一层 */}
-          <SidebarLink
-            to="/"
-            end
-            icon={inGroup ? <ArrowLeft className="size-4" /> : <Home className="size-4" />}
-            label={inGroup ? "返回" : "首页"}
-          />
+          {/* 始终是「首页」：以前会在分组内变成「返回」（用户 2026-12-06 反馈困惑），
+              实际两者都跳 /，变形只添乱 —— 去掉。 */}
+          <SidebarLink to="/" end icon={<Home className="size-4" />} label="首页" />
 
           {/* 类别之间用小横杠分开：首页/返回 | 账号管理 | 会话管理 | 数据迁移及维护 | 积分共享·设置 */}
           <NavDivider />
@@ -238,7 +220,13 @@ function Layout() {
           })}
 
           <NavDivider />
-          <SidebarLink to="/gateway" icon={<Share2 className="size-4" />} label="积分共享" />
+          {/* 「积分共享 + 网关监控」一组（用户要求）：实时监控从 tab 升级为独立菜单。
+              end：/gateway/live 不能算进积分共享的激活态（NavLink 默认前缀匹配），两个菜单必须互斥。 */}
+          <SidebarLink to="/gateway" end icon={<Share2 className="size-4" />} label="积分共享" />
+          <SidebarLink to="/gateway/live" icon={<Activity className="size-4" />} label="网关监控" />
+          <NavDivider />
+          {/* 「实时日志 + 设置」一组 */}
+          <SidebarLink to="/logs" icon={<ScrollText className="size-4" />} label="实时日志" />
           <SidebarLink to="/settings" icon={<Settings className="size-4" />} label="设置" />
         </nav>
         <UpdateEntry fallbackVersion={version} />
@@ -278,15 +266,16 @@ export default function App() {
             <Route path="/home" element={<HomePage />} />
             <Route path="/accounts" element={<AccountsHubPage />} />
             <Route path="/migrate" element={<MaintenanceHubPage />} />
+            {/* 迁移与清理的 5 个老路由已并入 /migrate 的页内 tab，这里只做重定向保旧链接 */}
+            <Route path="/workbuddy-import" element={<Navigate to="/migrate" replace />} />
+            <Route path="/workbuddy-export" element={<Navigate to="/migrate" replace />} />
+            <Route path="/workbuddy-cleanup" element={<Navigate to="/migrate" replace />} />
+            <Route path="/trae-cleanup" element={<Navigate to="/migrate" replace />} />
+            <Route path="/qoder-cleanup" element={<Navigate to="/migrate" replace />} />
             <Route path="/trae-switch" element={<TraeSwitchPage />} />
             <Route path="/trae-records" element={<TraeRecordsPage />} />
             <Route path="/workbuddy-switch" element={<WorkbuddySwitchPage />} />
             <Route path="/workbuddy-records" element={<WorkbuddyRecordsPage />} />
-            <Route path="/workbuddy-import" element={<WorkbuddyImportPage />} />
-            <Route path="/workbuddy-export" element={<WorkbuddyExportPage />} />
-            <Route path="/workbuddy-cleanup" element={<WorkbuddyCleanupPage />} />
-            <Route path="/trae-cleanup" element={<TraeCleanupPage />} />
-            <Route path="/qoder-cleanup" element={<QoderCleanupPage />} />
             <Route path="/qoder-accounts" element={<QoderAccountsPage />} />
             <Route path="/sessions" element={<SessionsHubPage />} />
             <Route path="/qoder-sessions" element={<QoderSessionsPage />} />
@@ -294,6 +283,7 @@ export default function App() {
             <Route path="/gateway/live" element={<GatewayLivePage />} />
             <Route path="/gateway-guide" element={<GatewayGuidePage />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/logs" element={<LogsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

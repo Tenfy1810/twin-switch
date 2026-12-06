@@ -397,16 +397,19 @@ pub struct Settings {
     /// **真实额度定时采样间隔**（分钟）。
     ///
     /// 「今日快照」趋势图的采样节奏：后台循环每 30 秒重读一次这个值，改完**即时生效**
-    /// （不用重启）。默认 60 —— 一天 24 个点足够画出「今天消耗了多少」，又不惹上游；
-    /// 最小 1；**0 = 关闭定时查询**（只剩积分概要卡的「刷新」按钮与签到触发的更新，
-    /// 此时趋势图会退化成「只有收入、没有支出」—— 这是用户自己的选择）。
+    /// （不用重启）。默认 30 —— 这份采样同时是网关「积分最早过期」排序的数据源
+    /// （`credit_packs[].expire_at` / `soonestExpireAt` / `credits_expire_at` 都靠它
+    /// 保鲜），2026-12-06 用户把默认从 60 收紧到 30：一天 48 个点，趋势图够细，
+    /// 上游查询频率也可控（三家额度接口每天各被全量打 48 次）；最小 1；**0 = 关闭
+    /// 定时查询**（只剩积分概要卡的「刷新」按钮、签到触发的更新与网关选号路径的
+    /// 按需补数，此时趋势图会退化成「只有收入、没有支出」—— 这是用户自己的选择）。
     #[serde(default = "default_credit_snapshot_mins")]
     pub credit_snapshot_mins: u32,
 }
 
 /// `credit_snapshot_mins` 的 serde 缺失键默认值 —— 必须与 `Default` impl 一致。
 fn default_credit_snapshot_mins() -> u32 {
-    60
+    30
 }
 
 /// **默认值必须与 serde 的 `default = "..."` 逐项一致** —— 这是本模块唯一的默认值来源。
@@ -707,7 +710,7 @@ mod tests {
         let bs = vec![
             b("trae-cn", "s1", 400, 900),
             b("solo-cn", "t1", 400, 900),
-            b("trae-intl", "u1", 400, 900),
+            b("legacy-client", "u1", 400, 900),
         ];
         assert!(
             excess_batches(&bs, &p, now()).is_empty(),

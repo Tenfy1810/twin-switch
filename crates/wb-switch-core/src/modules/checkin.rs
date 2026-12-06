@@ -650,8 +650,8 @@ fn oauth_str(oauth: &Value, key: &str) -> Option<String> {
 
 /// 候选域名（去重）：oauth 落库 host 优先，接口实测域名兜底。
 ///
-/// ⚠️ 顺序**故意**把 oauth 落库的 host 放第一位：`trae-intl` 只有它自己的域名认它的 token，
-/// 先试 `api.trae.cn` 反而会拿到一个「区域不对」的业务错码。
+/// ⚠️ 顺序**故意**把 oauth 落库的 host 放第一位：各版本的域名只认自己签发的 token，
+/// 先试别家域名反而会拿到一个「区域不对」的业务错码。
 /// 代价是 `trae-cn` 每个账号会先白打一次 `api.trae.com.cn`（它回 404 挡板页）——
 /// 由 `looks_like_api_reply()` 挡掉后自动换下一个，**不会再像 2026-10-14 那样把 404
 /// 当成应答**。
@@ -1087,7 +1087,7 @@ async fn gap() {
 /// - `"workbuddy"`：只签 WorkBuddy 账号；
 /// - `"all"` / `None` / 其它值：两边都签。
 ///
-/// `only_client`：Trae 侧只签某个客户端（`trae-cn` / `trae-intl` …），
+/// `only_client`：Trae 侧只签某个客户端（`trae-cn` …），
 /// 用于账号管理页按当前选中的客户端签；`None` = 全部客户端。
 ///
 /// 单个账号失败绝不影响其它账号 —— 每个账号的结果互相独立。
@@ -1172,13 +1172,10 @@ pub async fn run(scope: Option<&str>, only_client: Option<&str>) -> Value {
     }
 
     if do_qoder {
-        // Qoder 是**活动制**（`/sash/api/v1/me/campaigns`），两个版本各一套账号库。
+        // Qoder 是**活动制**（`/sash/api/v1/me/campaigns`）。
         // 签完顺手刷一次额度 —— 否则界面上的积分要等用户手动点「刷新积分」才更新，
         // 同屏会出现「刚领了 100 但还显示旧数」的自相矛盾。
-        for region in [
-            crate::modules::qoder_realm::QoderRegion::Cn,
-            crate::modules::qoder_realm::QoderRegion::Global,
-        ] {
+        for region in [crate::modules::qoder_realm::QoderRegion::Cn] {
             let accounts = crate::modules::qoder_accounts::list(region).unwrap_or_default();
             for acc in accounts.iter().filter(|a| a.is_usable()) {
                 let outcome = crate::modules::qoder_tools::checkin_claim(region, acc).await;
@@ -1205,16 +1202,8 @@ pub async fn run(scope: Option<&str>, only_client: Option<&str>) -> Value {
                                 item = item.done(status::SUCCESS, msg);
                             }
                         } else if v.get("blocked").and_then(Value::as_bool) == Some(true) {
-                            // 前置条件没达成：不是失败，重试也没用。
-                            // ⚠️ 「本机没装 Qoder」要单独一档：说成「无进行中活动」，
-                            //    用户会以为是今天没活动、明天再来 —— 明天还是签不了。
-                            if v.get("reason").and_then(Value::as_str)
-                                == Some("NO_DEVICE_IDENTITY")
-                            {
-                                item = item.done(status::NEED_CLIENT, msg);
-                            } else {
-                                item = item.done(status::INACTIVE, msg);
-                            }
+                            // 前置条件没达成：不是失败，重试也没用（一律按「无进行中活动」档）。
+                            item = item.done(status::INACTIVE, msg);
                         } else {
                             item = item.done(status::FAILED, msg);
                         }

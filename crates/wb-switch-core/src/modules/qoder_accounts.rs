@@ -5,14 +5,13 @@
 //! ```text
 //! ~/.twin-switch/qoder/
 //!   accounts.cn.json          国内版账号库
-//!   accounts.global.json      国际版账号库
 //!   accounts.trash.cn.json    回收站（软删除）
-//!   accounts.trash.global.json
 //! ```
 //!
 //! 三条纪律：
 //!
-//! 1. **两个区域各存一份**：同一个 uid 在国内 / 国际是两套账号体系，不许混。
+//! 1. **按区域存**：同一个 uid 在国内 / 国际是两套账号体系，不许混（国际版已下线，只存国内版；
+//!    旧的 accounts.global.json 留在磁盘上但不再被读取）。
 //! 2. **删除是软的**：先进回收站，随时可恢复；这也和 0.3.x 里 Trae / WorkBuddy 的做法一致。
 //! 3. **写盘必须原子**：先写同目录 `.tmp` 再 `rename`，中途崩不会留半截 JSON。
 
@@ -295,11 +294,9 @@ pub fn list(region: QoderRegion) -> Result<Vec<QoderAccount>, String> {
     Ok(file.accounts)
 }
 
-/// 列出两个区域的全部账号（界面一次显示完）。
+/// 列出全部账号（界面一次显示完；国际版已下线，只剩国内版）。
 pub fn list_all() -> Result<Vec<QoderAccount>, String> {
-    let mut out = list(QoderRegion::Cn)?;
-    out.extend(list(QoderRegion::Global)?);
-    Ok(out)
+    list(QoderRegion::Cn)
 }
 
 /// 新增账号；同区域 uid 重复直接报错（不静默覆盖）。
@@ -538,12 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn files_are_split_by_region() {
-        assert_ne!(
-            accounts_file(QoderRegion::Cn),
-            accounts_file(QoderRegion::Global)
-        );
+    fn cn_file_has_region_suffix() {
         assert!(accounts_file(QoderRegion::Cn).ends_with("accounts.cn.json"));
-        assert!(accounts_file(QoderRegion::Global).ends_with("accounts.global.json"));
     }
 }

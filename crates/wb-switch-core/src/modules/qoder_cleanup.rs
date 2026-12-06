@@ -38,7 +38,6 @@ pub fn data_root(region: QoderRegion) -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     let name = match region {
         QoderRegion::Cn => "com.qodercn.app.stable",
-        QoderRegion::Global => "com.qoder.app.stable",
     };
     let p = PathBuf::from(appdata).join(name);
     p.is_dir().then_some(p)
@@ -263,7 +262,7 @@ pub fn scan() -> Value {
     let mut rec_count = 0usize;
     let mut rec_bytes = 0u64;
 
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    for region in [QoderRegion::Cn] {
         let entries = entries_for(region);
         let items: Vec<Value> = entries
             .iter()
@@ -427,7 +426,7 @@ mod tests {
     fn never_touches_database_or_auth_files() {
         // 关键文件**从不出现在**可清理清单里（防以后有人手滑加进去）。
         // 注：`main.sqlite.bak-*` 是我们自己的备份，允许出现，所以按**文件名精确**比对。
-        for region in [QoderRegion::Cn, QoderRegion::Global] {
+        for region in [QoderRegion::Cn] {
             for e in entries_for(region) {
                 for p in &e.paths {
                     let name = p
@@ -457,7 +456,7 @@ mod tests {
     #[ignore]
     fn probe_scan() {
         let v = scan();
-        eprintln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+        crate::logc!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
     }
 
     #[test]

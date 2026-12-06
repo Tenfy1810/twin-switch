@@ -59,7 +59,7 @@ type QoderAccount = {
   uid: string;
   name: string;
   email: string | null;
-  region: "cn" | "global";
+  region: "cn";
   source: string;
   access_token: string | null;
   refresh_token: string | null;
@@ -199,7 +199,8 @@ function qoderToView(a: QoderAccount): CreditView {
 export default function QoderAccountsPage() {
   const [regions, setRegions] = useState<Region[]>([]);
   const [rows, setRows] = useState<QoderAccount[]>([]);
-  const [tab, setTab] = useState<"cn" | "global">("cn");
+  // 国际版已下线（2026-12-07 用户要求）：固定国内版，不再提供区域切换。
+  const tab = "cn" as const;
   const [busy, setBusy] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -232,7 +233,7 @@ export default function QoderAccountsPage() {
     setBusy(true);
     setError(null);
     try {
-      const [rs, list] = await Promise.all([qoderRegions(), qoderAccountsList()]);
+      const [rs, list] = await Promise.all([qoderRegions(), qoderAccountsList("cn")]);
       setRegions(rs as Region[]);
       setRows(Array.isArray(list) ? (list as QoderAccount[]) : []);
     } catch (e) {
@@ -284,7 +285,7 @@ export default function QoderAccountsPage() {
 
   // ---------------------------------------------------------------- 动作
 
-  /** 从本机 Qoder 客户端导入登录态 —— 自动识别国内版 / 国际版。 */
+  /** 从本机 Qoder 客户端导入登录态（国际版已下线，只认国内版）。 */
   async function doImportLocal() {
     setError(null);
     try {
@@ -293,9 +294,8 @@ export default function QoderAccountsPage() {
 
       const lines: string[] = [];
       const failures: string[] = [];
-      const picked: [("cn" | "global"), string][] = [
+      const picked: ["cn", string][] = [
         ["cn", "国内版"],
-        ["global", "国际版"],
       ];
       for (const [key, label] of picked) {
         const x = r[key];
@@ -382,12 +382,11 @@ export default function QoderAccountsPage() {
   /** 切换：把凭据写回 Qoder 桌面端登录态（auth.v1.dat）。 */
   async function doSwitch(a: QoderAccount) {
     setError(null);
-    const ver = a.region === "cn" ? "国内版" : "国际版";
     if (
       !confirm(
-        `把「${a.name || a.uid}」切换为当前 ${ver} Qoder 登录账号？\n\n` +
-          `会自动关闭 ${ver} Qoder（未保存的对话会丢），写好登录态后自动重新打开；` +
-          `原登录态会先备份。另一个版本不受影响。\n\n` +
+        `把「${a.name || a.uid}」切换为当前 Qoder 登录账号？\n\n` +
+          `会自动关闭 Qoder CN（未保存的对话会丢），写好登录态后自动重新打开；` +
+          `原登录态会先备份。\n\n` +
           `注意：Qoder 的会话历史不按账号隔离（main.sqlite 里没有账号字段），` +
           `切完之后两个账号看到的是同一批历史 —— 这是客户端本身的行为，不是本工具改的。`,
       )
@@ -546,7 +545,7 @@ export default function QoderAccountsPage() {
         <p className="mt-1 text-xs text-muted-foreground">
           {currentRegion
             ? `${currentRegion.label} · 账号库 ~/.twin-switch/qoder/accounts.${currentRegion.region}.json · CLI 目录 ~/${currentRegion.cli_dir}`
-            : "国内版与国际版是两套账号体系，分开存"}
+            : "账号库存放在 ~/.twin-switch/qoder/accounts.cn.json"}
         </p>
       </header>
 
@@ -687,33 +686,8 @@ export default function QoderAccountsPage() {
         </div>
       )}
 
-      {/* 概览行：区域切换 + 汇总 */}
+      {/* 概览行：汇总（国际版已下线，不再提供区域切换） */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="flex gap-1">
-          {(
-            regions.length
-              ? regions
-              : [{ region: "cn", label: "Qoder CN", domain: "", cli_dir: "" }]
-          ).map((r) => (
-            <button
-              key={r.region}
-              type="button"
-              onClick={() => setTab(r.region as "cn" | "global")}
-              className={cn(
-                "rounded-lg px-2.5 py-1 text-xs",
-                tab === r.region
-                  ? "bg-primary/10 font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-accent",
-              )}
-            >
-              {r.label}
-              <span className="ml-1.5 text-[11px] text-muted-foreground">
-                {rows.filter((x) => x.region === r.region).length}
-              </span>
-            </button>
-          ))}
-        </div>
-
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span>
             合计剩余 <b className="text-foreground">{money(summary.sum)}</b>
@@ -730,7 +704,7 @@ export default function QoderAccountsPage() {
             两个按钮同属右侧动作组，`ml-auto` 挪到包裹层上，避免把续期按钮顶到左边。 */}
         <div className="ml-auto flex items-center gap-2">
           <RenewAllTokensButton
-            product={`Qoder（${currentRegion?.label ?? (tab === "cn" ? "国内版" : "国际版")}）`}
+            product={`Qoder（${currentRegion?.label ?? "国内版"}）`}
             ids={shown.map((a) => a.id)}
             renew={(id) => {
               const acc = shown.find((x) => x.id === id);
@@ -886,8 +860,8 @@ export default function QoderAccountsPage() {
       <section className="rounded-2xl border bg-card px-5 py-4">
         <h2 className="text-sm font-semibold">这个账号库是怎么存的</h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          国内版与国际版分开落盘（<span className="font-mono">accounts.cn.json</span> /{" "}
-          <span className="font-mono">accounts.global.json</span>），删除只是挪进回收站。token 只存在本机账号库里，
+          账号落在 <span className="font-mono">accounts.cn.json</span>
+          （国际版已下线，旧的国际版账号库不再展示），删除只是挪进回收站。token 只存在本机账号库里，
           不往任何第三方发送；「积分共享」按「谁先过期用谁」排序时会用到这里的额度。
         </p>
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">

@@ -346,7 +346,7 @@ fn resolve_store_dir(home: &Path) -> (PathBuf, Option<String>) {
 
     if !old_dir.exists() {
         if let Err(e) = std::fs::create_dir_all(&new_dir) {
-            eprintln!("[store] mkdir {:?} FAILED: {e}", new_dir);
+            crate::logc!("[store] mkdir {:?} FAILED: {e}", new_dir);
         }
         return (new_dir, None);
     }
@@ -354,7 +354,7 @@ fn resolve_store_dir(home: &Path) -> (PathBuf, Option<String>) {
     // 关键一步：同盘目录改名。**不复制、不全量读取** —— 目录里可能压着几个 GB。
     match rename_with_retry(&old_dir, &new_dir) {
         Ok(()) => {
-            eprintln!(
+            crate::logc!(
                 "[store] 数据目录已迁移：{} → {}",
                 old_dir.display(),
                 new_dir.display()
@@ -370,7 +370,7 @@ fn resolve_store_dir(home: &Path) -> (PathBuf, Option<String>) {
                  关掉这些之后重启本程序会自动重试；期间数据一切照旧，不会丢也不会被复制。",
                 old_dir.display()
             );
-            eprintln!("[store] {note}");
+            crate::logc!("[store] {note}");
             (old_dir, Some(note))
         }
     }
@@ -390,7 +390,7 @@ fn rename_with_retry(from: &Path, to: &Path) -> Result<(), String> {
             Ok(()) => return Ok(()),
             Err(e) => {
                 last = e.to_string();
-                eprintln!("[store] rename 第 {} 次失败: {e}", i + 1);
+                crate::logc!("[store] rename 第 {} 次失败: {e}", i + 1);
             }
         }
     }
@@ -418,13 +418,13 @@ pub fn cache_dir() -> PathBuf {
 pub fn write_cache_json(name: &str, value: &Value) -> Option<PathBuf> {
     let dir = cache_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("[cache] mkdir {:?} FAILED: {e}", dir);
+        crate::logc!("[cache] mkdir {:?} FAILED: {e}", dir);
         return None;
     }
     let path = dir.join(name);
     let text = serde_json::to_string(value).ok()?;
     if let Err(e) = atomic_write(&path, &text) {
-        eprintln!("[cache] write {:?} FAILED: {e}", path);
+        crate::logc!("[cache] write {:?} FAILED: {e}", path);
         return None;
     }
     Some(path)
@@ -513,6 +513,19 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// 毫秒时间戳 → 「12/06 08:00」样式的本地时间。
+///
+/// 额度控制台对账日志（`[额度] …`，三家共用同一格式）与各处「最早到期」展示用；
+/// 解不开时原样返回数字，不假装成日期。
+pub fn fmt_local_ms(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%m/%d %H:%M").to_string())
+        .unwrap_or_else(|| ms.to_string())
+}
+
 /// 距 `exp_ms`（**毫秒**）还有多少天：**四舍五入到整天**，已过期返回负数。
 ///
 /// `exp_ms <= 0` 约定为「解不出到期时间」⇒ 返回 `-1`（**不假装是 0**）。
@@ -563,11 +576,11 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
         .unwrap_or_default();
     let tmp = path.with_file_name(format!("{file_name}.tmp-{}", uuid::Uuid::new_v4().simple()));
     if let Err(e) = std::fs::write(&tmp, content) {
-        eprintln!("[atomic] write tmp FAILED: {e}");
+        crate::logc!("[atomic] write tmp FAILED: {e}");
         return Err(e);
     }
     if let Err(e) = std::fs::rename(&tmp, path) {
-        eprintln!("[atomic] rename FAILED: {e}");
+        crate::logc!("[atomic] rename FAILED: {e}");
         // rename 失败时清理临时文件，避免在目标目录残留 `<name>.tmp-*`。
         let _ = std::fs::remove_file(&tmp);
         return Err(e);

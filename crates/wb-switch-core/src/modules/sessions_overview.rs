@@ -117,7 +117,7 @@ fn workbuddy_overview() -> Acc {
 
 fn qoder_overview() -> Acc {
     let mut acc = Acc::default();
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    for region in [QoderRegion::Cn] {
         match crate::modules::qoder_sessions::list(region, false) {
             Ok(rows) => {
                 for r in rows {
@@ -127,7 +127,6 @@ fn qoder_overview() -> Acc {
                 }
             }
             Err(e) => {
-                // 两个区域各自可能有 / 没有客户端数据，缺一个不算整端失败。
                 let msg = format!("{}：{e}", region_label(region));
                 acc.note = Some(match acc.note.take() {
                     Some(prev) => format!("{prev}；{msg}"),
@@ -142,7 +141,6 @@ fn qoder_overview() -> Acc {
 fn region_label(region: QoderRegion) -> &'static str {
     match region {
         QoderRegion::Cn => "国内版",
-        QoderRegion::Global => "国际版",
     }
 }
 

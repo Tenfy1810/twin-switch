@@ -1,11 +1,9 @@
-//! Qoder 的两个**区域**及其全部差异（照抄参考实现 `qoder-trae-workbuddy-switch`）。
+//! Qoder 的区域常量（照抄参考实现 `qoder-trae-workbuddy-switch`）。
 //!
-//! 国内版与国际版是**同一套客户端形态、两套端点常量**：
-//! 差别只在端点 / 客户端 id / 本地目录 / 账号体系这几张表上。
+//! 国际版已整体下线（2026-12-07 用户要求）：枚举只剩 [`QoderRegion::Cn`]，
+//! `GLOBAL_REALM` 与国际版端点/目录常量一并删除。
 //!
 //! ⚠️ **不许在别处手写端点或目录名**：一律经 [`realm_spec`] 查表。
-//! 参考实现里这条规则写得很重（「路径派生唯一规则」），照做 —— 否则加一个区域
-//! 就要满仓库改字符串。
 
 /// Qoder 的区域。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -13,8 +11,6 @@
 pub enum QoderRegion {
     /// 国内版（`qoder.com.cn` / `gateway.qoder.com.cn`）。
     Cn,
-    /// 国际版（`qoder.com` / `api1.qoder.sh`，另有 api2 / api3 故障切换）。
-    Global,
 }
 
 impl QoderRegion {
@@ -22,28 +18,22 @@ impl QoderRegion {
     pub fn as_str(self) -> &'static str {
         match self {
             QoderRegion::Cn => "cn",
-            QoderRegion::Global => "global",
         }
     }
 
     /// 展示名。
     ///
-    /// 用「国内版 / 国际版」而不是客户端原名（`Qoder CN` / `Qoder`）——
-    /// 两个版本装在**两台机器上都存在**时，客户端原名极容易看混（用户实测踩过）。
+    /// 用「国内版」而不是客户端原名（`Qoder CN`）—— 与账号库 / 会话页的口径一致。
     pub fn display_name(self) -> &'static str {
         match self {
             QoderRegion::Cn => "国内版",
-            QoderRegion::Global => "国际版",
         }
     }
 
-    /// 宽容解析（诊断与旧值兼容用）。
+    /// 宽容解析（诊断与旧值兼容用）。国际版已下线，`global` 一律不认。
     pub fn parse(s: &str) -> Option<QoderRegion> {
         match s.trim().to_ascii_lowercase().as_str() {
             "cn" | "china" | "domestic" | "qoder_cn" | "qoder-cn" => Some(QoderRegion::Cn),
-            "global" | "intl" | "international" | "qoder" | "qoder-global" => {
-                Some(QoderRegion::Global)
-            }
             _ => None,
         }
     }
@@ -90,26 +80,7 @@ pub const CN_REALM: QoderRealm = QoderRealm {
     nonce_dashed: true,
 };
 
-pub const GLOBAL_REALM: QoderRealm = QoderRealm {
-    region: QoderRegion::Global,
-    website: "https://qoder.com",
-    openapi_base: "https://openapi.qoder.sh",
-    gateway_base: "https://api1.qoder.sh",
-    gateway_fallbacks: &["https://api2.qoder.sh", "https://api3.qoder.sh"],
-    client_id: "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb",
-    redirect_uri: "qoder://aicoding.aicoding-agent/login-success",
-    domain: "qoder.com",
-    user_agent: "QoderWork/1.1.64",
-    cli_home_dir: ".qoder",
-    desktop_app_dir: "Qoder",
-    send_redirect_uri: false,
-    nonce_dashed: false,
-};
-
 /// 一个区域的**网关候选主机**（主基址在前，失败按顺序退）。
-///
-/// 国际版实测 `api1.qoder.sh` 会连不上（`error sending request`），
-/// 只试第一个就整条流程失败 ⇒ 国际版模型清单永远「未识别」。
 pub fn gateway_candidates(region: QoderRegion) -> Vec<&'static str> {
     let spec = realm_spec(region);
     let mut out = vec![spec.gateway_base];
@@ -121,7 +92,6 @@ pub fn gateway_candidates(region: QoderRegion) -> Vec<&'static str> {
 pub fn realm_spec(region: QoderRegion) -> &'static QoderRealm {
     match region {
         QoderRegion::Cn => &CN_REALM,
-        QoderRegion::Global => &GLOBAL_REALM,
     }
 }
 
@@ -168,17 +138,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_realms_have_distinct_endpoints_and_clients() {
-        assert_ne!(CN_REALM.openapi_base, GLOBAL_REALM.openapi_base);
-        assert_ne!(CN_REALM.client_id, GLOBAL_REALM.client_id);
+    fn cn_realm_has_reference_endpoints_and_client() {
         assert_eq!(realm_spec(QoderRegion::Cn).domain, "qoder.com.cn");
-        assert_eq!(realm_spec(QoderRegion::Global).domain, "qoder.com");
+        assert_eq!(realm_spec(QoderRegion::Cn).client_id, "1c5e33e1-364d-4ce6-b02c-acaa81274a5c");
     }
 
     #[test]
     fn cli_dirs_follow_the_reference() {
         assert_eq!(realm_spec(QoderRegion::Cn).cli_home_dir, ".qoder-cn");
-        assert_eq!(realm_spec(QoderRegion::Global).cli_home_dir, ".qoder");
     }
 
     #[test]
@@ -203,7 +170,9 @@ mod tests {
     #[test]
     fn region_parse_accepts_scope_form() {
         assert_eq!(QoderRegion::parse("qoder-cn"), Some(QoderRegion::Cn));
-        assert_eq!(QoderRegion::parse("qoder-global"), Some(QoderRegion::Global));
+        // 国际版已下线：global 一律不认（旧的国际版数据不再被读取）。
+        assert_eq!(QoderRegion::parse("qoder-global"), None);
+        assert_eq!(QoderRegion::parse("global"), None);
         assert_eq!(QoderRegion::parse("nope"), None);
     }
 }

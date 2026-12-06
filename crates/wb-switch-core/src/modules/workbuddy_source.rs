@@ -1690,7 +1690,7 @@ fn annotate_cluster(list: &mut [WbSession], idx: &[usize], force: bool, fast: bo
                 .iter()
                 .map(|&i| format!("{}({}MB)", &list[i].id[..8.min(list[i].id.len())], list[i].body_bytes >> 20))
                 .collect();
-            eprintln!(
+            crate::logc!(
                 "[wb-groups-trace] 组「{}」 mode={:?} 耗时 {:.2?} 复用(缓存={} 落盘校验={} 落盘记录={:?} pairs={}/{}) 成员 {:?}",
                 key,
                 mode,

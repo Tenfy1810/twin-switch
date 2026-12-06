@@ -20,6 +20,7 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
+use std::{collections::HashSet, io::Write, sync::{Mutex, OnceLock}};
 
 use axum::body::{Body, Bytes};
 use axum::http::{header, StatusCode};
@@ -66,6 +67,40 @@ pub enum Delta {
     ToolCall(Value),
     Finish(String),
     Usage(Value),
+}
+
+// ---------------------------------------------------------------------------
+// 未识别 SSE 事件的取证（Trae 排队信号的线索来源）
+// ---------------------------------------------------------------------------
+
+/// 每个事件名**每个进程只落一次盘**的去重表：有些上游会每秒发心跳类事件，
+/// 不去重会把 jsonl 刷爆；去重后证据（事件形状）一点不少。
+static UNKNOWN_TRAE_EVENTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// 把未识别的 Trae SSE 事件落到 `gateway-trae-events.jsonl` 并打控制台。
+///
+/// 背景：Trae 客户端能显示「排队中」，说明上游流里有排队事件，但它的 event 名
+/// 与载荷形状没有采样记录，`parse_trae` 只能丢弃。排队只在工作日忙时出现，
+/// 不落盘的话取证要靠周末碰运气还开着控制台 —— 所以持久化，用户随时把
+/// `~/.twin-switch/gateway-trae-events.jsonl` 发来即可。
+fn capture_unknown_trae_event(event: &str, payload: &str) {
+    crate::logc!("[trae] 未处理的 SSE 事件 event={event}：{payload}");
+    let seen = UNKNOWN_TRAE_EVENTS.get_or_init(|| Mutex::new(HashSet::new()));
+    let Ok(mut guard) = seen.lock() else {
+        return;
+    };
+    if !guard.insert(event.to_string()) {
+        return; // 这个事件名已经落过盘，别刷屏
+    }
+    let line = json!({
+        "ts": crate::modules::config::now_ms(),
+        "event": event,
+        "payload": payload,
+    });
+    let path = crate::modules::config::store_dir().join("gateway-trae-events.jsonl");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -883,7 +918,18 @@ impl StreamReader {
                     .unwrap_or("上游返回了未描述的错误");
                 return Err(format!("Trae 上游报错 code {code}: {msg}"));
             }
-            _ => {}
+            other => {
+                // 未识别事件：**落盘 + 控制台**各一份，再丢弃。
+                //
+                // 为什么必须落盘（2026-12-06 用户指出）：Trae 客户端能显示「排队中」，
+                // 说明上游流里带着排队事件，但它的 event 名与载荷形状没有采样记录；
+                // 而排队只在工作日忙时出现——不落盘的话，取证就得靠周末碰运气
+                // 还开着控制台。落盘后用户随时把文件发来即可。
+                // 每个事件名**每个进程只落一次**：有些上游会每秒发心跳类事件，
+                // 不去重会把 jsonl 刷爆；去重后证据（事件形状）一点不少。
+                let payload = v.to_string().chars().take(2000).collect::<String>();
+                capture_unknown_trae_event(other, &payload);
+            }
         }
         Ok(out)
     }

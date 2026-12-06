@@ -829,15 +829,15 @@ fn refresh_meta_bookkeeping(client_key: &str, id: &str) {
 
 /// 把「已并入 `target_key` 的客户端」账号库里的账号，全部并入 `target_key` 自己的账号库。
 ///
-/// 为什么需要它：2026-10 官方把 TRAE SOLO 并进 Trae 时（国内版 → `trae-cn`，
-/// 国际版 → `trae-intl`）**只搬了程序与会话**
+/// 为什么需要它：2026-10 官方把 TRAE SOLO 并进 Trae 时（国内版 → `trae-cn`）
+/// **只搬了程序与会话**
 /// （实测：SOLO 的 7 条会话已原样出现在 Trae CN 库里，消息数逐条相等）——
 /// 本工具自己的账号库（`<工具目录>/trae/vault/<clientKey>/`）官方不会碰。于是 SOLO 下
 /// 备份过的账号在承载方下**看不见、也切不过去**：用户在 SOLO 里存了 3 个账号，
 /// 合并后 Trae CN 这边只剩 1 个，另外两个像是凭空消失了。
 ///
 /// ⚠️ 源是**按 `merged_into == 目标` 反查**出来的（见 `adopt_merged_accounts`）：
-/// 所以两条 SOLO 线的并入关系一旦漏写一条，那一条的账号就永远没有入口搬过来。
+/// 所以 SOLO 的并入关系一旦漏写，账号就永远没有入口搬过来。
 ///
 /// 三条安全约定：
 /// - **按 uid 去重、绝不覆盖**：目标已有同一 uid 的账号就跳过。判据是 **uid 而非账号 id** ——
@@ -1027,8 +1027,8 @@ mod tests {
     #[ignore]
     fn probe_export_pack() {
         match super::export_pack("trae-cn") {
-            Ok(v) => eprintln!("[export-pack] {v}"),
-            Err(e) => eprintln!("[export-pack] 失败：{e}"),
+            Ok(v) => crate::logc!("[export-pack] {v}"),
+            Err(e) => crate::logc!("[export-pack] 失败：{e}"),
         }
     }
 
@@ -1063,18 +1063,21 @@ mod tests {
     }
 
     /// 同一 uid 在多个源客户端下各有一份（SOLO 与 IDE 都备份过同一账号）⇒ 只搬第一份。
+    ///
+    /// `plan_adoptions` 是纯函数、不查 `CLIENTS`，这里第二个源用泛化的假想 key
+    /// （现在只有 `solo-cn → trae-cn` 一条并入线，但函数对多源仍要保持正确）。
     #[test]
     fn plan_dedupes_same_uid_across_sources() {
         let mut have = HashSet::new();
         let sources = vec![
             src("solo-cn", &[("oauth_x", Some("u9"))]),
-            src("solo-intl", &[("oauth_y", Some("u9"))]),
+            src("legacy-solo", &[("oauth_y", Some("u9"))]),
         ];
         let (plan, skip) = plan_adoptions(&mut have, &sources);
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].from, "solo-cn");
         assert_eq!(skip.len(), 1);
-        assert_eq!(skip[0].from, "solo-intl");
+        assert_eq!(skip[0].from, "legacy-solo");
         assert_eq!(skip[0].uid.as_deref(), Some("u9"));
     }
 
@@ -1404,7 +1407,8 @@ mod adopt_fs_tests {
         let _sb = Sandbox::new("remove-merged-target");
         seed_solo_account("oauth_a", "u1");
 
-        // solo-cn 并入的是 trae-cn，不是 trae-intl
+        // solo-cn 并入的是 trae-cn：目标不是承载方（或压根不存在）都被拒
+        assert!(remove_merged_account("solo-cn", "solo-cn", "oauth_a").is_err());
         assert!(remove_merged_account("trae-intl", "solo-cn", "oauth_a").is_err());
         assert!(account_dir("solo-cn", "oauth_a").exists());
     }

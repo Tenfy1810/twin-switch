@@ -101,9 +101,8 @@ pub fn process_names_for_client(client_key: &str) -> &'static [&'static str] {
     match client_key {
         "trae-cn" => &["Trae CN.exe"],
         "solo-cn" => &["TRAE SOLO CN.exe"],
-        "trae-intl" => &["Trae.exe"],
-        "solo-intl" => &["TRAE SOLO.exe"],
-        _ => &["Trae CN.exe", "TRAE SOLO CN.exe", "Trae.exe", "TRAE SOLO.exe"],
+        // 国际版已下线（2026-12-07）：不再有 intl 客户端。
+        _ => &["Trae CN.exe", "TRAE SOLO CN.exe"],
     }
 }
 

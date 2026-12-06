@@ -15,6 +15,7 @@ import {
   ScrollText,
   ShieldAlert,
   StretchHorizontal,
+  SunMoon,
   Trash2,
   Wand2,
 } from "lucide-react";
@@ -37,6 +38,7 @@ import { PillTabs } from "@/components/pill-tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useLayoutStore } from "@/lib/layout-store";
+import { getThemePreference, setThemePreference, type ThemePreference } from "@/lib/theme";
 import * as api from "@/lib/api";
 import {
   KEEP_COUNT_CAP,
@@ -75,19 +77,21 @@ import type {
  */
 
 /**
- * 设置页的三个分区。
+ * 设置页的分区（通用排第一，2026-12-06 用户要求）。
  *
  * 分组依据是「改动会影响什么」：
- *   客户端（找不找得到程序 / 切号时同步什么）→ 备份（动库前留不留底）→ 诊断（出问题留证据）
+ *   通用（纯前端偏好）→ 客户端（找不找得到程序 / 切号时同步什么）→ 备份（动库前留不留底）
+ *   → 诊断（出问题留证据）→ 数据目录（缓存/备份/导出落在哪里）
  *
  * 标签都控制在 2~3 个字：药丸切换时宽度基本不变，鼠标不会跟着跑。
  */
 const SETTING_TABS = [
+  { id: "interface", label: "通用" },
   { id: "client", label: "客户端" },
   { id: "backup", label: "备份" },
   { id: "qinglong", label: "青龙面板" },
   { id: "diagnostics", label: "诊断" },
-  { id: "interface", label: "界面" },
+  { id: "paths", label: "数据目录" },
 ] as const;
 
 type SettingTab = (typeof SETTING_TABS)[number]["id"];
@@ -133,9 +137,9 @@ export default function SettingsPage() {
   const [snapshotMins, setSnapshotMins] = useState<number | null>(null);
   const [wbDraft, setWbDraft] = useState<string>("");
   const [probingWb, setProbingWb] = useState(false);
-  /** Qoder 两个区域的主程序路径草稿（`cn | global → 路径`，空 = 自动探测）。 */
+  /** Qoder 主程序路径草稿（`cn → 路径`，空 = 自动探测；国际版已下线，只填国内版）。 */
   const [qoderDraft, setQoderDraft] = useState<Record<string, string>>({});
-  const [probingQoder, setProbingQoder] = useState<"cn" | "global" | null>(null);
+  const [probingQoder, setProbingQoder] = useState<"cn" | null>(null);
   const [redetecting, setRedetecting] = useState(false);
 
   /** 重新拉客户端探测结果（`refresh = 真重新看一遍系统`）。 */
@@ -177,7 +181,7 @@ export default function SettingsPage() {
       setSyncMode(s.workbuddyAutomationSyncMode ?? "skip");
       setCompareMode(s.workbuddySessionCompareMode ?? "full");
       setAutoLinkSessions(s.autoLinkWorkbuddySessions ?? false);
-      setSnapshotMins(s.creditSnapshotMins ?? 60);
+      setSnapshotMins(s.creditSnapshotMins ?? 30);
       setLogDraft(s.log ?? null);
       void loadClients(false);
       void refreshLogStatus();
@@ -224,7 +228,7 @@ export default function SettingsPage() {
         workbuddySessionCompareMode: compareMode ?? "full",
         autoLinkWorkbuddySessions: autoLinkSessions ?? false,
         // 真实额度定时采样间隔：0 = 关闭定时查询；前端夹到 0..1440 分钟。
-        creditSnapshotMins: snapshotMins ?? 60,
+        creditSnapshotMins: snapshotMins ?? 30,
         // 日志整块覆盖（后端会 sanitized 夹区间，回读值再刷表单）。
         ...(logDraft ? { log: logDraft } : {}),
       });
@@ -240,7 +244,7 @@ export default function SettingsPage() {
       setSyncMode(next.workbuddyAutomationSyncMode ?? "skip");
       setCompareMode(next.workbuddySessionCompareMode ?? "full");
       setAutoLinkSessions(next.autoLinkWorkbuddySessions ?? false);
-      setSnapshotMins(next.creditSnapshotMins ?? 60);
+      setSnapshotMins(next.creditSnapshotMins ?? 30);
       setLogDraft(next.log ?? null);
       void refreshLogStatus();
       // 路径改了 ⇒ 让探测结果跟着刷新（否则下面那几行还挂着「未找到」）。
@@ -272,7 +276,7 @@ export default function SettingsPage() {
           if ((snap.autoLinkWorkbuddySessions ?? false) !== next.autoLinkWorkbuddySessions) {
             changed.push(`切号同步会话：${next.autoLinkWorkbuddySessions ? "开" : "关"}`);
           }
-          if ((snap.creditSnapshotMins ?? 60) !== next.creditSnapshotMins) {
+          if ((snap.creditSnapshotMins ?? 30) !== next.creditSnapshotMins) {
             changed.push(
               `真实额度采样间隔：${next.creditSnapshotMins === 0 ? "已关闭" : `${next.creditSnapshotMins} 分钟`}`,
             );
@@ -312,7 +316,7 @@ export default function SettingsPage() {
       (syncMode ?? "skip") !== (snap.workbuddyAutomationSyncMode ?? "skip") ||
       (compareMode ?? "full") !== (snap.workbuddySessionCompareMode ?? "full") ||
       (autoLinkSessions ?? false) !== (snap.autoLinkWorkbuddySessions ?? false) ||
-      (snapshotMins ?? 60) !== (snap.creditSnapshotMins ?? 60) ||
+      (snapshotMins ?? 30) !== (snap.creditSnapshotMins ?? 30) ||
       (!!logDraft && JSON.stringify(logDraft) !== JSON.stringify(snap.log)));
 
   /** 放弃**所有**草稿改动。
@@ -330,7 +334,7 @@ export default function SettingsPage() {
     setSyncMode(snap.workbuddyAutomationSyncMode ?? "skip");
     setCompareMode(snap.workbuddySessionCompareMode ?? "full");
     setAutoLinkSessions(snap.autoLinkWorkbuddySessions ?? false);
-    setSnapshotMins(snap.creditSnapshotMins ?? 60);
+    setSnapshotMins(snap.creditSnapshotMins ?? 30);
     setLogDraft(snap.log ?? null);
   }
 
@@ -362,8 +366,8 @@ export default function SettingsPage() {
     }
   }
 
-  /** 取「正在运行的 Qoder」主程序路径（按区域）。 */
-  async function pickRunningQoder(region: "cn" | "global") {
+  /** 取「正在运行的 Qoder」主程序路径（国际版已下线，只认国内版）。 */
+  async function pickRunningQoder(region: "cn") {
     setProbingQoder(region);
     try {
       const r = await api.qoderExeFromRunning(region);
@@ -474,7 +478,58 @@ export default function SettingsPage() {
       {tab === "interface" ? (
         /* 界面偏好是纯前端设置（落 localStorage），不依赖 settings.json，
             放在加载态 ternary 之前 —— 后端设置读不读得到都立即可用。 */
-        <InterfaceCard />
+        <>
+          <InterfaceCard />
+          {/* ── 真实额度定时采样间隔（2026-12-06 从「客户端」分区移到「通用」）──
+              「今日快照」趋势图的采样节奏：后台循环每 30 秒重读这个值，
+              改完保存即生效、不用重启。0 = 关闭定时查询 —— 趋势图只剩
+              积分概要卡「刷新」按钮与签到触发的采样点。
+              ⚠️ 通用分支渲染时设置可能还没载完，snap 一律可选链。 */}
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-3">
+            <label className="flex flex-wrap items-center gap-2 text-sm" htmlFor="credit-snapshot-mins">
+              <span className="font-medium">真实额度定时采样：</span>
+              <Input
+                id="credit-snapshot-mins"
+                type="number"
+                min={0}
+                max={1440}
+                step={1}
+                className="h-8 w-24"
+                disabled={snapshotMins === null}
+                value={snapshotMins ?? ""}
+                onChange={(e) => {
+                  const v = Math.round(e.target.valueAsNumber);
+                  setSnapshotMins(Number.isFinite(v) ? Math.min(1440, Math.max(0, v)) : 0);
+                }}
+              />
+              <span className="text-xs text-muted-foreground">分钟（默认 60，最小 1，0 = 不查询）</span>
+            </label>
+            {/* 卡内保存按钮（2026-12-06 用户反馈）：通用 tab 原先只靠底部浮动保存条，
+                改完数字后按钮亮起；dirty=false（没改动）时禁用。
+                保存走主组件同一个 save()，与其它分区写同一份 settings.json。 */}
+            <Button
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              disabled={saving || !dirty}
+              onClick={() => void save()}
+              data-action="saveCreditSnapshot"
+            >
+              {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+              保存
+            </Button>
+            <span className="w-full text-xs leading-5 text-muted-foreground">
+              后台按这个间隔联网查三平台真实额度并记入快照流水 —— Trae / WorkBuddy
+              没有官方用量端点，消耗量靠相邻两笔做差，间隔越长「今日快照」越粗。
+              改完点「保存」即生效，不用重启。已保存：
+              <strong className="text-foreground">
+                {(snap?.creditSnapshotMins ?? 30) === 0 ? "已关闭" : `${snap?.creditSnapshotMins ?? 30} 分钟`}
+              </strong>
+              {(snapshotMins ?? 30) !== (snap?.creditSnapshotMins ?? 30) ? (
+                <strong className="text-amber-700 dark:text-amber-400"> —— 尚未保存</strong>
+              ) : null}
+            </span>
+          </div>
+        </>
       ) : loading ? (
         <Card>
           <CardHeader>
@@ -761,42 +816,6 @@ export default function SettingsPage() {
                 </span>
               </label>
 
-              {/* ── 真实额度定时采样间隔 ────────────────────────────────
-                  「今日快照」趋势图的采样节奏：后台循环每 30 秒重读这个值，
-                  改完保存即生效、不用重启。0 = 关闭定时查询 —— 趋势图只剩
-                  积分概要卡「刷新」按钮与签到触发的采样点。 */}
-              <div className="ml-0 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-3">
-                <label className="flex flex-wrap items-center gap-2 text-sm" htmlFor="credit-snapshot-mins">
-                  <span className="font-medium">真实额度定时采样：</span>
-                  <Input
-                    id="credit-snapshot-mins"
-                    type="number"
-                    min={0}
-                    max={1440}
-                    step={1}
-                    className="h-8 w-24"
-                    disabled={snapshotMins === null}
-                    value={snapshotMins ?? ""}
-                    onChange={(e) => {
-                      const v = Math.round(e.target.valueAsNumber);
-                      setSnapshotMins(Number.isFinite(v) ? Math.min(1440, Math.max(0, v)) : 0);
-                    }}
-                  />
-                  <span className="text-xs text-muted-foreground">分钟（默认 60，最小 1，0 = 不查询）</span>
-                </label>
-                <span className="w-full text-xs leading-5 text-muted-foreground">
-                  后台按这个间隔联网查三平台真实额度并记入快照流水 —— Trae / WorkBuddy
-                  没有官方用量端点，消耗量靠相邻两笔做差，间隔越长「今日快照」越粗。
-                  改完点「保存」即生效，不用重启。已保存：
-                  <strong className="text-foreground">
-                    {(snap.creditSnapshotMins ?? 60) === 0 ? "已关闭" : `${snap.creditSnapshotMins ?? 60} 分钟`}
-                  </strong>
-                  {(snapshotMins ?? 60) !== (snap.creditSnapshotMins ?? 60) ? (
-                    <strong className="text-amber-700 dark:text-amber-400"> —— 尚未保存</strong>
-                  ) : null}
-                </span>
-              </div>
-
               {/* ── 会话比对方式 ─────────────────────────────────────────
                   关联会话/重复标题的比对口径。逐行全量是历史行为（权威结论），
                   快速只比「用户提问条数 + 提问内容」—— 32 MB 以上的大库自动
@@ -932,16 +951,15 @@ export default function SettingsPage() {
                 </p>
               </div>
 
-              {/* Qoder：两个区域分开填。程序名不同（Qoder CN.exe / Qoder.exe），
-                  后端保存时按区域校验 —— 填另一个版本的路径会被拒绝，
-                  否则「切换国内版」会去启动国际版。 */}
-              {(["cn", "global"] as const).map((rg) => {
-                const label = rg === "cn" ? "Qoder CN（国内版）" : "Qoder（国际版）";
+              {/* Qoder：只保留国内版（国际版已下线，2026-12-07 用户要求）。
+                  保存时后端仍按区域校验，填非国内版主程序的路径会被拒绝。 */}
+              {(() => {
+                const rg = "cn" as const;
+                const label = "Qoder CN（国内版）";
                 const val = qoderDraft[rg] ?? "";
                 const manual = val.trim().length > 0;
                 return (
                   <div
-                    key={rg}
                     className="space-y-1.5 rounded-xl border border-border px-3 py-2.5"
                     data-qoder-exe={rg}
                   >
@@ -991,22 +1009,30 @@ export default function SettingsPage() {
                       onChange={(e) =>
                         setQoderDraft((p) => ({ ...p, [rg]: e.target.value }))
                       }
-                      placeholder={
-                        rg === "cn"
-                          ? "留空即可（读 install.ini）；非默认目录时填 …\\Qoder CN\\Qoder CN.exe"
-                          : "留空即可（读 install.ini）；非默认目录时填 …\\Qoder\\Qoder.exe"
-                      }
+                      placeholder="留空即可（读 install.ini）；非默认目录时填 …\Qoder CN\Qoder CN.exe"
                       spellCheck={false}
                       autoComplete="off"
                     />
 
-                    <p className="text-xs text-muted-foreground">
-                      留空 = 读客户端自己的 <code className="font-mono">install.ini</code>
-                      自动定位；只有装在非常规目录、或 install.ini 被卸载残留删掉时才需要手填。
+                    <p className="text-xs break-all text-muted-foreground">
+                      {manual ? (
+                        <>
+                          保存后以这个路径为准；文件不存在时会被忽略，启动链退回读
+                          <code className="font-mono"> install.ini</code>。
+                        </>
+                      ) : snap.qoderDetected?.[rg] ? (
+                        <>自动探测到：{snap.qoderDetected[rg]}</>
+                      ) : (
+                        <>
+                          没探测到主程序。留空时启动链会读客户端自己的{" "}
+                          <code className="font-mono">install.ini</code>；也可以打开一次客户端后点
+                          「用运行中的」。
+                        </>
+                      )}
                     </p>
                   </div>
                 );
-              })}
+              })()}
 
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1609,9 +1635,10 @@ export default function SettingsPage() {
           但它属于「这台机器上的客户端」，所以跟着「客户端」分区走，不在别的分区里晃。 */}
       {tab === "client" && <QoderMachineCard />}
 
-      {/* 数据目录：缓存/备份/导出/回收站可换盘；核心数据不可改。
-          放在加载态外面 —— 设置读失败时也要能改路径（正是磁盘紧张时最需要）。 */}
-      <div className="mt-3">{<DataPathsCard />}</div>
+      {/* 数据目录（2026-12-06 用户要求单独成 tab）：缓存/备份/导出/回收站可换盘；核心数据不可改。
+          与 settings.json 无关，同样**放在加载态外面** —— 设置读失败时也要能改路径
+          （正是磁盘紧张时最需要）。 */}
+      {tab === "paths" && <DataPathsCard />}
 
       {/* 有未保存改动时的浮动保存条。
           ⚠️ 分区之后，「保存」按钮原来只存在于「备份」和「诊断」两栏里 ——
@@ -1637,6 +1664,18 @@ export default function SettingsPage() {
 /** 「界面」分区：纯前端布局偏好（落 localStorage，见 lib/layout-store.ts）。 */
 function InterfaceCard() {
   const fullWidth = useLayoutStore((s) => s.fullWidth);
+  // 主题：跟随系统 / 浅色 / 深色（落 localStorage，见 lib/theme.ts；
+  // setThemePreference 即时切换 html.dark，不用刷新页面）。
+  const [theme, setTheme] = useState<ThemePreference>(() => getThemePreference());
+  const pickTheme = (p: ThemePreference) => {
+    setTheme(p);
+    setThemePreference(p);
+  };
+  const THEME_OPTIONS: { value: ThemePreference; label: string; hint: string }[] = [
+    { value: "system", label: "跟随系统", hint: "跟着 Windows 的深浅色设置走" },
+    { value: "light", label: "浅色", hint: "始终使用浅色" },
+    { value: "dark", label: "深色", hint: "始终使用深色" },
+  ];
   return (
     <Card>
       <CardHeader>
@@ -1658,6 +1697,31 @@ function InterfaceCard() {
           />
           <span className="text-sm">占满宽度（作用于所有页面）</span>
         </label>
+      </CardContent>
+
+      {/* ── 主题（2026-12-06 用户要求）────────────────────────────────── */}
+      <CardContent className="border-t pt-5">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <SunMoon className="size-4" />
+          主题
+        </CardTitle>
+        <CardDescription className="mt-1">
+          立即生效，不用刷新页面；「跟随系统」会在 Windows 切换深浅色时自动跟着变。
+        </CardDescription>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {THEME_OPTIONS.map((o) => (
+            <Button
+              key={o.value}
+              variant={theme === o.value ? "default" : "outline"}
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              title={o.hint}
+              onClick={() => pickTheme(o.value)}
+            >
+              {o.label}
+            </Button>
+          ))}
+        </div>
       </CardContent>
     </Card>
   );

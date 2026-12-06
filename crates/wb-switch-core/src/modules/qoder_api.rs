@@ -11,6 +11,7 @@
 //!    「有余额」读成 `0`，界面就变成「已用完」—— 这是**谎报**，必须按 f64 读。
 
 use serde_json::{Map, Value};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use crate::modules::qoder_accounts::QoderAccount;
 use crate::modules::qoder_realm::{
@@ -436,7 +437,122 @@ pub async fn refresh_account(account: &QoderAccount) -> Result<QoderAccount, Str
         plan_name.as_deref(),
         now,
     );
+
+    // 真实查询的控制台对账：三家共用 `[额度]` 前缀与同一格式。
+    // 「不限期」要如实说出来，别让人以为「没有到期时间」= 数据缺失。
+    let expire_txt = if quota.never_expires {
+        "，不限期".to_string()
+    } else if let Some(ms) = quota.expire_at {
+        format!("，最早 {} 到期", crate::modules::config::fmt_local_ms(ms))
+    } else {
+        // 上游没给到期时间：不编（与 accounts.json 的写入口径一致）。
+        String::new()
+    };
+    crate::logc!(
+        "[额度] Qoder {}：{:.2} 分，{} 块额度{}",
+        updated.label(),
+        quota.remaining,
+        quota.parts.len(),
+        expire_txt
+    );
+
     Ok(updated)
+}
+
+// ---------------------------------------------------------------------------
+// 网关自动补数：与 workbuddy_credits / trae_credits 同一套兜底（2026-12-06 用户要求三家对齐）
+// ---------------------------------------------------------------------------
+
+/// 额度数据超过该时长才算「不可信」。
+const AUTO_REFRESH_STALE_MS: i64 = 30 * 60 * 1000;
+/// 两次自动补数**尝试**之间的最小间隔：失败也不会每个请求都重试（上游对同 IP 有频控）。
+const AUTO_REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
+
+static AUTO_INFLIGHT: AtomicBool = AtomicBool::new(false);
+static AUTO_LAST_ATTEMPT: AtomicI64 = AtomicI64::new(0);
+
+/// 收集额度数据已「不可信」（没查过或超过 `max_age_ms`）的账号。
+///
+/// 只收**有 refresh_token** 的：它们的查询失败能自动续期自愈；没有的账号
+/// 查一次失败一次（要用户手动重新登录），拿来当过期依据只会无限空转刷诊断日志。
+fn stale_accounts(max_age_ms: i64) -> Vec<QoderAccount> {
+    let now = crate::modules::qoder_accounts::now_ms();
+    let mut out = Vec::new();
+    for region in [QoderRegion::Cn] {
+        let Ok(list) = crate::modules::qoder_accounts::list(region) else {
+            continue;
+        };
+        for a in list {
+            if a.refresh_token.is_none() {
+                continue;
+            }
+            let stale = match a.credits_updated_at {
+                None => true,
+                Some(at) => now - at > max_age_ms,
+            };
+            if stale {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
+/// 额度数据缺失/过期时，在后台线程补查（**非阻塞**，同一时刻最多一个）。
+///
+/// 动机与 [`crate::modules::workbuddy_credits::spawn_auto_refresh_if_stale`] 相同：
+/// 网关「积分最早过期」排序读的 `credits_expire_at` 只来自 [`refresh_account`]
+/// 写下的 accounts.json —— 没人查过就一直是旧值，排序静默失真。
+///
+/// 与另两家的差异：Qoder 没有整体缓存时间戳，新鲜度记在**每个账号**的
+/// `credits_updated_at` 上，所以只补查过期的那几个，新鲜的账号不打扰。
+///
+/// 本轮选号**仍用旧数据**（选号不能停下来等联网），后续请求与账号池轮询自动跟上。
+///
+/// 返回 `true` = 这次真的拉起了一个后台刷新。
+pub fn spawn_auto_refresh_if_stale() -> bool {
+    let stale = stale_accounts(AUTO_REFRESH_STALE_MS);
+    if stale.is_empty() {
+        return false;
+    }
+    // 抢占式记时间：并发调用最多放行一个，剩下的直接走人。
+    let now = crate::modules::qoder_accounts::now_ms();
+    let last = AUTO_LAST_ATTEMPT.load(Ordering::Relaxed);
+    if now - last < AUTO_REFRESH_RETRY_MS {
+        return false;
+    }
+    if AUTO_LAST_ATTEMPT
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return false;
+    }
+    if AUTO_INFLIGHT.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("qoder-credits-autorefresh".into())
+        .spawn(move || {
+            // 独立 current_thread runtime：不占调用方（tauri 命令 / 网关请求）的执行器，
+            // 网关停掉它也能把查询跑完落盘。单账号失败不影响其它账号。
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async {
+                    for acc in &stale {
+                        let _ = refresh_account(acc).await;
+                    }
+                });
+            }
+            AUTO_INFLIGHT.store(false, Ordering::Relaxed);
+        })
+        .is_ok();
+    if !spawned {
+        // 拉不起线程就把闸门放开，下次调用还能重试。
+        AUTO_INFLIGHT.store(false, Ordering::Relaxed);
+    }
+    spawned
 }
 
 #[cfg(test)]
@@ -610,8 +726,6 @@ mod tests {
 
 #[cfg(test)]
 mod quota_probe {
-    use super::*;
-
     /// 真机探针：打印额度响应里跟「有效期」有关的字段。
     #[tokio::test]
     #[ignore]

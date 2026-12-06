@@ -17,38 +17,24 @@ fn main() {
         .unwrap_or(60);
 
     // ① 两条正在跑的：一条还在等首字，一条已经在输出
-    let waiting = gateway_live::start(
-        "trae:GLM-5.3-Flash",
-        "trae-cn",
-        Some("demo-key-a"),
-        "帮我看看这个报错",
-        "trae-agent",
-    );
-    let running = gateway_live::start(
-        "trae:DeepSeek-V4.1",
-        "trae-cn",
-        Some("demo-key-b"),
-        "总结一下这段日志",
-        "trae-chat",
-    );
+    // （start 已收窄为 3 参：title/mode 采集随实时监控改版移除，问题单独走 set_question）
+    let waiting = gateway_live::start("trae:GLM-5.3-Flash", "trae-cn", Some("demo-key-a"));
+    gateway_live::set_question(waiting, "帮我看看这个报错");
+    let running = gateway_live::start("trae:DeepSeek-V4.1", "trae-cn", Some("demo-key-b"));
+    gateway_live::set_question(running, "总结一下这段日志");
     gateway_live::first_byte(running);
     gateway_live::note_output(running, 48 * 1024);
 
     // ② 再收一条已经完成的（带真实 usage 形状）
-    let done = gateway_live::start(
-        "qoder:GLM-5.3-Flash",
-        "qoder-cn",
-        Some("demo-key-a"),
-        "写个迁移脚本",
-        "agent",
-    );
+    let done = gateway_live::start("qoder:GLM-5.3-Flash", "qoder-cn", Some("demo-key-a"));
+    gateway_live::set_question(done, "写个迁移脚本");
     gateway_live::set_upstream(done, "qoder:acc7", "Qoder 七号");
     gateway_live::first_byte(done);
     gateway_live::note_output(done, 12 * 1024);
     gateway_live::finish(done, true, Some(2656), Some(37), Some(2100), false, "Qoder 七号", 5200, "");
 
     // ③ 一条排队过的（用来验证告警那一档）
-    let queued = gateway_live::start("trae:GLM-5.3-Flash", "trae-cn", Some("demo-key-a"), "", "");
+    let queued = gateway_live::start("trae:GLM-5.3-Flash", "trae-cn", Some("demo-key-a"));
     gateway_live::finish(queued, true, Some(10), Some(5), None, true, "", 800, "");
 
     let snap = gateway_live::snapshot(win);

@@ -1,16 +1,14 @@
-import { UserRound } from "lucide-react";
-
 import { CreditTrendCard } from "@/components/credit-trend-card";
 import { CreditsSummaryCard } from "@/components/credits-summary-card";
 import { OfficialUsageCard } from "@/components/workbuddy-usage-card";
-import { HubCard } from "@/components/hub-card";
 
 /**
  * 「账号管理」分组首页。
  *
  * 侧栏一级项从原来的「账号及会话管理」拆成了两个分组：账号归账号、会话归会话
  * （用户反馈：一个分组里 6 个入口、账号和会话混在一起，点错率高）。
- * 这里只放**账号**相关入口；会话在 `/sessions`（`SessionsHubPage`）。
+ * 三张账号快捷卡片已移除（用户 2026-12-06 要求）——侧栏子菜单里已有同样的链接，
+ * 本页只保留积分与用量的概览卡。
  */
 export default function AccountsHubPage() {
   return (
@@ -22,29 +20,6 @@ export default function AccountsHubPage() {
           会话不在这一组，在「会话管理」里。
         </p>
       </div>
-
-      <section className="space-y-2">
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          <HubCard
-            to="/trae-switch"
-            icon={<UserRound className="size-4" />}
-            title="Trae 账号管理"
-            desc="切换账号、一键续期、看积分与到期时间"
-          />
-          <HubCard
-            to="/workbuddy-switch"
-            icon={<UserRound className="size-4" />}
-            title="WorkBuddy 账号管理"
-            desc="扫码添加、切换与一键续期"
-          />
-          <HubCard
-            to="/qoder-accounts"
-            icon={<UserRound className="size-4" />}
-            title="Qoder 账号管理"
-            desc="国内版 / 国际版分开管理，积分与签到状态"
-          />
-        </div>
-      </section>
 
       {/* 积分概要：三平台缓存积分 + 今日快照差值，全部离线读取。 */}
       <CreditsSummaryCard />

@@ -16,8 +16,7 @@ use wb_switch_core::modules::qoder_tools;
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let region = match std::env::args().nth(1).as_deref() {
-        Some("cn") => QoderRegion::Cn,
-        _ => QoderRegion::Global,
+        None | Some("cn") | Some(_) => QoderRegion::Cn,
     };
     let accounts = qoder_accounts::list(region).unwrap_or_default();
     let Some(acc) = accounts.into_iter().find(|a| a.is_usable()) else {

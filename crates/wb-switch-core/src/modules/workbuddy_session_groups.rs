@@ -276,7 +276,7 @@ fn collect_opt(force: bool) -> Result<(Vec<Group>, Vec<(String, String)>), Strin
         workbuddy_source::list_sessions()?
     };
     if trace {
-        eprintln!(
+        crate::logc!(
             "[wb-groups-trace] collect: list_sessions {:.2?} ({} 个会话)",
             t0.elapsed(),
             all.len()
@@ -286,7 +286,7 @@ fn collect_opt(force: bool) -> Result<(Vec<Group>, Vec<(String, String)>), Strin
     let accounts = usable_accounts();
     let store = workbuddy_sessions::load_links()?;
     if trace {
-        eprintln!(
+        crate::logc!(
             "[wb-groups-trace] collect: accounts+links {:.2?}",
             t1.elapsed()
         );
@@ -414,7 +414,7 @@ fn collect_opt(force: bool) -> Result<(Vec<Group>, Vec<(String, String)>), Strin
     // 最近更新的排前面，与客户端列表观感一致。
     groups.sort_by(|a, b| b.updated_at().cmp(&a.updated_at()));
     if trace {
-        eprintln!(
+        crate::logc!(
             "[wb-groups-trace] collect: 组装配完成 {:.2?} ({} 组)",
             t1.elapsed(),
             groups.len()
@@ -632,12 +632,12 @@ pub fn list() -> Result<Value, String> {
     let t0 = std::time::Instant::now();
     let (groups, accounts) = collect()?;
     if trace {
-        eprintln!("[wb-groups-trace] list: collect {:.2?}", t0.elapsed());
+        crate::logc!("[wb-groups-trace] list: collect {:.2?}", t0.elapsed());
     }
     let t1 = std::time::Instant::now();
     let items: Vec<Value> = groups.iter().map(|g| group_payload(g, &accounts)).collect();
     if trace {
-        eprintln!(
+        crate::logc!(
             "[wb-groups-trace] list: payload {:.2?} ({} 组)",
             t1.elapsed(),
             items.len()

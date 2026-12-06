@@ -83,7 +83,7 @@ fn trae_client_overview(c: &trae_discover::InstalledClient) -> Value {
         "userDataDir": c.user_data_dir,
         "hasLogin": c.has_login,
         // 2026-10 官方把 SOLO 并进 Trae：`mergedInto` 非空表示「这个客户端已经没有
-        // 自己的程序了，功能由它承载」（国内版 → `trae-cn`，国际版 → `trae-intl`），
+        // 自己的程序了，功能由它承载」（国内版 → `trae-cn`），
         // `runnable` 才是「本机能不能跑起来」的判据。
         // ⚠️ 两者**不可互相替代**：合并是产品事实，runnable 是本机事实。
         //    界面「画不画」= mergedInto 非空 **且** runnable === false
@@ -354,12 +354,15 @@ fn prev_field(key: &str) -> Value {
 }
 
 /// 把前端并行扫出的可回收空间并进缓存（下次首屏连这块也是热的）。
-pub fn save_reclaim(trae_bytes: u64, wb_bytes: u64) -> Value {
+pub fn save_reclaim(trae_bytes: u64, wb_bytes: u64, qoder_bytes: u64) -> Value {
     let snapshot = prev_field("snapshot");
     let reclaim = json!({
         "traeBytes": trae_bytes,
         "wbBytes": wb_bytes,
-        "totalBytes": trae_bytes.saturating_add(wb_bytes),
+        "qoderBytes": qoder_bytes,
+        "totalBytes": trae_bytes
+            .saturating_add(wb_bytes)
+            .saturating_add(qoder_bytes),
         "at": config::now_ms(),
     });
     config::write_cache_json(CACHE_NAME, &build_cache_doc(&snapshot, reclaim.clone()));

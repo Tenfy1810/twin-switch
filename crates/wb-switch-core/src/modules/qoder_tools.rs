@@ -360,41 +360,6 @@ fn campaign_headers(region: QoderRegion, token: &str, uid: &str) -> Vec<(String,
     out
 }
 
-/// 「本机缺设备身份」这一档的返回体。
-///
-/// ⚠️ `reason` / `needClient` 是**前端约定**：`checkin_run` 靠 `reason ==
-/// "NO_DEVICE_IDENTITY"` 把它单列成一档（"需装客户端"），不是"无进行中活动"。
-/// 改字段名必须同步改 `checkin.rs` 与 `checkin-button.tsx`。
-fn no_identity_claim_result(why: &str, camp_count: usize) -> Value {
-    json!({
-        "ok": false,
-        "blocked": true,
-        "needClient": true,
-        "reason": "NO_DEVICE_IDENTITY",
-        "message": no_identity_message(why, camp_count),
-    })
-}
-
-/// 「本机缺 Qoder 设备身份」这件事对用户怎么说 —— 签到与查活动共用同一份文案。
-///
-/// 要求：**先说清"不是你账号的问题"**，再给原因，再给可执行的三步。
-/// 只说"没有活动"会让用户以为今天没活动、明天再来，实际上明天还是这样。
-pub fn no_identity_message(why: &str, camp_count: usize) -> String {
-    format!(
-        "签到没有成功，原因在本机，不在账号：这台电脑取不到 Qoder 设备身份。\n\
-         具体：{why}\n\
-         为什么会导致签不了：服务端只给带了 cosy-machine* 设备头的请求下发「每天领 100 Credits」，\
-         缺了就只有社区活动（这次下发 {camp_count} 个）——所以它不是「今天没有活动」，\
-         也不是账号或官方规则的问题。\n\
-         怎么办（按顺序试）：\n\
-         ① 装 Qoder 国际版客户端并登录一次，再点签到（客户端自带 umid 组件，装好就能现取）；\n\
-         ② 已装但装在非默认位置：设环境变量 `QODER_UMID_PATH` 指向\
-         `…\\resources\\umid\\runtime-info.exe`；\n\
-         ③ 装不了客户端（无头机/容器）：在能签到的那台「导出账号包」，\
-         这台「导入账号包」，设备身份会随包落地。"
-    )
-}
-
 /// 这台机器有没有可用的 Qoder 机器身份（决定「签到拿不到积分」该怪谁）。
 ///
 /// 判据与 [`campaign_headers`] 实际发出去的头**同源**：机器级配置齐全，
@@ -488,14 +453,8 @@ pub async fn checkin_status(region: QoderRegion, account: &QoderAccount) -> Resu
     // "0 个可领活动"，用户会以为今天没活动（实际是这台机器签不了）。
     let gap = crate::modules::qoder_machine::missing_identity_reason(region);
     let identity_ok = gap.is_none();
-    let warning = if !identity_ok && matches!(region, QoderRegion::Global) {
-        json!(no_identity_message(
-            gap.as_deref().unwrap_or("未知"),
-            camps.len()
-        ))
-    } else {
-        Value::Null
-    };
+    // 国内版设备头不是必需（实测不带也能领），所以不在这里拦 —— 只在 camps 为空时补提示。
+    let warning = Value::Null;
     Ok(json!({
         "available": true,
         "claimable": payload.get("claimable").cloned().unwrap_or(json!(false)),
@@ -621,13 +580,6 @@ pub async fn checkin_claim_once(
         // 以前这里一律说「新号/资格未开放」「官方没有每日签到积分」——
         // 用户照着做完全没用（2026-11-02 用户报的就是这个：换了台机器，签到只说没有活动）。
         let gap = crate::modules::qoder_machine::missing_identity_reason(region);
-
-        // 国际版：设备身份是硬前提，直接判定成「本机缺客户端」并说明。
-        if matches!(region, QoderRegion::Global) {
-            if let Some(why) = gap.as_deref() {
-                return Ok(no_identity_claim_result(why, camps.len()));
-            }
-        }
 
         // 国内版：设备头不是必需（实测不带也能领），所以不把它当结论，只在
         // camps 为空这种"更可疑"的情况下补一句提示 —— 免得把真因藏起来。
@@ -953,7 +905,7 @@ pub async fn chat_complete_ex(
                     degraded = true;
                     send_tools = None;
                     // 降级重试也要说清：错误原文留在最后一次失败里，不吞。
-                    eprintln!("[qoder] 带工具失败，降级为不带工具重试一次：{e}");
+                    crate::logc!("[qoder] 带工具失败，降级为不带工具重试一次：{e}");
                     continue;
                 }
                 return Err(e);
@@ -1393,7 +1345,7 @@ pub async fn chat_once(
 }
 
 
-/// 该区域的客户端是否装了（按 `install.ini` 的 installDir；不跨区兜底）。
+/// 该区域的客户端是否装了（按 `install.ini` 的 installDir；国际版已下线）。
 fn client_present(region: crate::modules::qoder_realm::QoderRegion) -> bool {
     let ini = match region {
         crate::modules::qoder_realm::QoderRegion::Cn => {
@@ -1404,17 +1356,12 @@ fn client_present(region: crate::modules::qoder_realm::QoderRegion) -> bool {
                     .join("install.ini")
             })
         }
-        crate::modules::qoder_realm::QoderRegion::Global => std::env::var_os("LOCALAPPDATA").map(|b| {
-            std::path::PathBuf::from(b)
-                .join("Qoder")
-                .join("Qoder Launcher")
-                .join("install.ini")
-        }),
     };
     ini.map(|p| p.is_file()).unwrap_or(false)
 }
 
 /// 首页用的 Qoder 概况（**只读**，不联网）：账号数 / 积分合计 / 会话数 / 客户端是否在跑。
+/// 国际版已下线（2026-12-07 用户要求）：只统计国内版。
 pub fn home_summary() -> Value {
     use crate::modules::qoder_realm::QoderRegion;
     let mut regions = Vec::new();
@@ -1423,15 +1370,24 @@ pub fn home_summary() -> Value {
     let mut credits_known = 0usize;
     // 有额度的账号里最近一次积分更新时间（概要卡「数据时间」用）。
     let mut credits_updated_at: Option<i64> = None;
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    // 有额度账号里**最早**的未过期额度到期时间（积分概要「最近到期」列用）；
+    // 「不限期」的账号已在落库时把哨兵清成 None，不会误入这里。
+    let mut credits_expire_at: Option<i64> = None;
+    for region in [QoderRegion::Cn] {
         let accounts = crate::modules::qoder_accounts::list(region).unwrap_or_default();
         let usable = accounts.iter().filter(|a| a.is_usable()).count();
         let credits: f64 = accounts.iter().filter_map(|a| a.credits).sum();
         let known = accounts.iter().filter(|a| a.credits.is_some()).count();
+        let now_ms = crate::modules::config::now_ms();
         for a in accounts.iter().filter(|a| a.credits.is_some()) {
             if let Some(t) = a.credits_updated_at {
                 if credits_updated_at.is_none_or(|m| t > m) {
                     credits_updated_at = Some(t);
+                }
+            }
+            if let Some(t) = a.credits_expire_at {
+                if t > now_ms && credits_expire_at.is_none_or(|m| t < m) {
+                    credits_expire_at = Some(t);
                 }
             }
         }
@@ -1448,10 +1404,9 @@ pub fn home_summary() -> Value {
         }));
     }
     let sessions = crate::modules::qoder_sessions::counts();
+    // 只认国内版进程：国际版已下线，`Qoder.exe` / `Qoder Launcher.exe` 不再算运行中。
     let running = crate::modules::process_list::find_by_names(&[
-        "Qoder.exe".to_string(),
         "Qoder CN.exe".to_string(),
-        "Qoder Launcher.exe".to_string(),
         "Qoder CN Launcher.exe".to_string(),
     ])
     .len();
@@ -1459,6 +1414,7 @@ pub fn home_summary() -> Value {
         "accounts": total_accounts,
         "credits": if credits_known > 0 { json!(total_credits) } else { Value::Null },
         "creditsUpdatedAt": credits_updated_at,
+        "creditsExpireAt": credits_expire_at,
         "regions": regions,
         "sessions": sessions,
         "running": running > 0,
@@ -1468,38 +1424,6 @@ pub fn home_summary() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// 「本机缺设备身份」必须说清**不是账号问题**，并给出可执行的三步 ——
-    /// 只说"没有活动"会让用户以为明天再来就行，而明天照样签不了。
-    #[test]
-    fn no_identity_message_blames_the_machine_and_gives_steps() {
-        let msg = no_identity_message("本机没有找到 Qoder 客户端（国际版）", 1);
-        assert!(msg.contains("本机"), "{msg}");
-        assert!(msg.contains("不在账号"), "必须排除账号因素：{msg}");
-        assert!(msg.contains("本机没有找到 Qoder 客户端（国际版）"), "要带具体原因：{msg}");
-        assert!(msg.contains("每天领 100 Credits"), "要解释为什么签不了：{msg}");
-        assert!(msg.contains("装 Qoder 国际版客户端"), "要给第一条修法：{msg}");
-        assert!(msg.contains("QODER_UMID_PATH"), "要给非常规安装的修法：{msg}");
-        assert!(msg.contains("导出账号包"), "要给装不了客户端的退路：{msg}");
-        assert!(!msg.contains("官方行为"), "不能再说成官方规则：{msg}");
-    }
-
-    /// 返回体的 reason 是前端分档的唯一依据，改名等于把提示降级成"无活动"。
-    #[test]
-    fn no_identity_result_is_its_own_bucket() {
-        let v = no_identity_claim_result("没装客户端", 2);
-        assert_eq!(v.get("ok").and_then(Value::as_bool), Some(false));
-        assert_eq!(v.get("blocked").and_then(Value::as_bool), Some(true));
-        assert_eq!(v.get("needClient").and_then(Value::as_bool), Some(true));
-        assert_eq!(
-            v.get("reason").and_then(Value::as_str),
-            Some("NO_DEVICE_IDENTITY")
-        );
-        assert!(v.get("message").and_then(Value::as_str).is_some());
-    }
-
-
     use super::*;
 
     /// 账号包 v2（带机器身份）与 v1（裸数组）都要能解析 —— 用户手里有旧包。
@@ -1527,7 +1451,7 @@ mod tests {
         assert!(err.contains("accounts"), "{err}");
     }
 
-    /// 把两个区域的模型清单**合并写进** `~/.twin-switch/models.json`（保留其他作用域）。
+    /// 把国内版的模型清单**合并写进** `~/.twin-switch/models.json`（保留其他作用域）。
     #[tokio::test]
     #[ignore]
     async fn sync_models_json() {
@@ -1536,38 +1460,21 @@ mod tests {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        for region in [QoderRegion::Cn, QoderRegion::Global] {
+        for region in [QoderRegion::Cn] {
             let list = crate::modules::qoder_accounts::list(region).unwrap_or_default();
             let Some(acc) = list.iter().find(|a| a.is_usable()) else { continue };
             match super::fetch_models(region, acc).await {
                 Ok(models) => {
                     let keys: Vec<String> = models.into_iter().map(|(k, _)| k).collect();
-                    eprintln!("[{}] {} 个：{:?}", region.as_str(), keys.len(), keys);
+                    crate::logc!("[{}] {} 个：{:?}", region.as_str(), keys.len(), keys);
                     map.insert(format!("qoder-{}", region.as_str()), keys);
                 }
-                Err(e) => eprintln!("[{}] 失败：{e}", region.as_str()),
+                Err(e) => crate::logc!("[{}] 失败：{e}", region.as_str()),
             }
         }
         if let Ok(text) = serde_json::to_string_pretty(&map) {
             let _ = std::fs::write(&path, text);
-            eprintln!("已写 {}", path.display());
-        }
-    }
-
-    /// 真机探测：国际版签到（验证机器头是否让服务端下发 CLAIM_BENEFIT）。
-    #[tokio::test]
-    #[ignore]
-    async fn probe_global_checkin() {
-        let region = QoderRegion::Global;
-        let list = crate::modules::qoder_accounts::list(region).unwrap_or_default();
-        let Some(acc) = list.iter().find(|a| a.is_usable()) else {
-            eprintln!("国际版没有可用账号");
-            return;
-        };
-        eprintln!("机器身份就绪: {}", crate::modules::qoder_machine::status()["ready"]);
-        match super::checkin_claim(region, acc).await {
-            Ok(v) => eprintln!("签到结果: {}", serde_json::to_string(&v).unwrap_or_default()),
-            Err(e) => eprintln!("失败: {e}"),
+            crate::logc!("已写 {}", path.display());
         }
     }
 
@@ -1578,19 +1485,19 @@ mod tests {
         let region = QoderRegion::Cn;
         let list = crate::modules::qoder_accounts::list(region).unwrap_or_default();
         let Some(acc) = list.iter().find(|a| a.is_usable()) else {
-            eprintln!("没有可用账号");
+            crate::logc!("没有可用账号");
             return;
         };
         let msgs = serde_json::json!([{ "role": "user", "content": "只回复两个字母：ok" }]);
         for (key, display) in [("dfmodel", "DeepSeek"), ("qmodel", "Qwen")] {
             match super::chat_complete(region, acc, key, display, &msgs).await {
-                Ok(v) => eprintln!(
+                Ok(v) => crate::logc!(
                     "[{key}] 正文={:?} | model={} | usage={}",
                     v.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or(""),
                     v.get("model").and_then(Value::as_str).unwrap_or("?"),
                     v.get("usage").cloned().unwrap_or_default()
                 ),
-                Err(e) => eprintln!("[{key}] 失败：{e}"),
+                Err(e) => crate::logc!("[{key}] 失败：{e}"),
             }
         }
     }
@@ -1602,13 +1509,13 @@ mod tests {
         let region = QoderRegion::Cn;
         let list = crate::modules::qoder_accounts::list(region).unwrap_or_default();
         let Some(acc) = list.iter().find(|a| a.is_usable()) else {
-            eprintln!("没有可用账号");
+            crate::logc!("没有可用账号");
             return;
         };
         for (key, display) in [("dfmodel", "DeepSeek-F"), ("qmodel", "Qwen")] {
             match super::chat_probe(region, acc, key, display, "回复 ok 两个字母", 900).await {
-                Ok(s) => eprintln!("[{key}] {s}"),
-                Err(e) => eprintln!("[{key}] 失败：{e}"),
+                Ok(s) => crate::logc!("[{key}] {s}"),
+                Err(e) => crate::logc!("[{key}] 失败：{e}"),
             }
         }
     }
@@ -1617,23 +1524,21 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn probe_model_list() {
-        for region in [QoderRegion::Cn, QoderRegion::Global] {
+        for region in [QoderRegion::Cn] {
             let list = crate::modules::qoder_accounts::list(region).unwrap_or_default();
             let Some(acc) = list.iter().find(|a| a.is_usable()) else {
-                eprintln!("[{:?}] 没有可用账号", region.as_str());
+                crate::logc!("[{:?}] 没有可用账号", region.as_str());
                 continue;
             };
             match super::fetch_models(region, acc).await {
                 Ok(models) => {
-                    eprintln!("[{}] 拉到 {} 个模型：{:?}", region.as_str(), models.len(),
+                    crate::logc!("[{}] 拉到 {} 个模型：{:?}", region.as_str(), models.len(),
                         models.iter().take(8).map(|(k, _)| k.as_str()).collect::<Vec<_>>());
                 }
-                Err(e) => eprintln!("[{}] 失败：{e}", region.as_str()),
+                Err(e) => crate::logc!("[{}] 失败：{e}", region.as_str()),
             }
         }
     }
-
-    use super::*;
 
     #[test]
     fn domain_must_match_the_realm() {

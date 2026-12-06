@@ -1,8 +1,8 @@
 //! Qoder 签到端到端自检：用**本进程的真实代码路径**查一次、领一次。
 //!
 //! ```text
-//! cargo run --release --example wb_qoder_checkin_once -- global
-//! cargo run --release --example wb_qoder_checkin_once -- global --dry   # 只查不领
+//! cargo run --release --example wb_qoder_checkin_once -- cn
+//! cargo run --release --example wb_qoder_checkin_once -- cn --dry   # 只查不领
 //! ```
 //!
 //! 这比手工 curl 有意义的地方：它走的是 `campaign_headers` → `identity_for` →
@@ -20,10 +20,9 @@ use wb_switch_core::modules::qoder_tools;
 async fn main() {
     let mut args = std::env::args().skip(1);
     let region = match args.next().as_deref() {
-        Some("cn") => QoderRegion::Cn,
-        Some("global") | None => QoderRegion::Global,
+        Some("cn") | None => QoderRegion::Cn,
         Some(other) => {
-            eprintln!("用法：wb_qoder_checkin_once [cn|global] [--dry]（收到 {other}）");
+            eprintln!("用法：wb_qoder_checkin_once [cn] [--dry]（收到 {other}）");
             return;
         }
     };

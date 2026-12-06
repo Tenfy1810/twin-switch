@@ -49,10 +49,6 @@ fn desktop_dir_candidates(region: QoderRegion) -> Vec<PathBuf> {
             roaming.join("com.qodercn.app.stable"),
             roaming.join("Qoder CN"),
         ],
-        QoderRegion::Global => vec![
-            roaming.join("com.qoder.app.stable"),
-            roaming.join("Qoder"),
-        ],
     }
 }
 
@@ -320,7 +316,6 @@ pub enum Placement {
 fn target_image_names(region: QoderRegion) -> Vec<&'static str> {
     match region {
         QoderRegion::Cn => vec!["Qoder CN.exe", "Qoder CN Launcher.exe"],
-        QoderRegion::Global => vec!["Qoder.exe", "Qoder Launcher.exe"],
     }
 }
 
@@ -484,11 +479,9 @@ pub fn client_processes() -> Vec<(String, u32)> {
 /// 与 Trae 一致：超时后如果残留 PID 与首轮完全不重叠，说明**被杀掉又被拉起来了**
 /// （更新器/看门狗），这种情况也当失败上报，不能继续往库里写。
 pub fn stop_client(region: QoderRegion) -> Result<Vec<String>, String> {
-    // 只关**这一版**的进程：两个版本可以同时开着，写哪个版本的登录态就关哪个，
-    // 别把另一个版本也一起杀掉（Trae 那边是按 client 分家的，同理）。
+    // 只关**这一版**的进程：写哪个版本的登录态就关哪个。
     let names: Vec<String> = match region {
         QoderRegion::Cn => vec!["Qoder CN.exe".to_string(), "Qoder CN Launcher.exe".to_string()],
-        QoderRegion::Global => vec!["Qoder.exe".to_string(), "Qoder Launcher.exe".to_string()],
     };
 
     if crate::modules::process_list::find_by_names(&names).is_empty() {
@@ -537,32 +530,26 @@ pub fn stop_client(region: QoderRegion) -> Result<Vec<String>, String> {
 /// 所以**不能写死 `Qoder Launcher` / `Qoder.exe`** —— 之前就是这么错的：
 /// 国内版切换成功、却报「没能自动启动客户端」。现在一律读 `install.ini` 的
 /// `installDir` + `appExecutable`。
-pub fn launch_desktop(region: QoderRegion) -> Result<String, String> {
-    // ① **用户手动指定的主程序优先**（设置页「Qoder 客户端主程序路径」）。
-    //    为什么会需要：Qoder 允许装到任意目录，`install.ini` 也可能被卸载残留删掉；
-    //    这时自动探测报「没找到启动程序」，用户没有任何可操作的地方。
+/// 定位该区域客户端的主程序 —— **只定位、不启动**。
+///
+/// 设置页「自动探测」的展示与 [`launch_desktop`] 的真正启动走**同一个出口**，
+/// 不会出现「显示 A、启动 B」。顺序：用户手动指定 → `install.ini` → 启动器兜底。
+pub fn resolve_desktop(region: QoderRegion) -> Option<PathBuf> {
     if let Some(exe) = crate::modules::settings::qoder_exe_override(region) {
-        std::process::Command::new(&exe)
-            .spawn()
-            .map_err(|e| format!("启动失败（{}）：{e}", exe.display()))?;
-        return Ok(exe.display().to_string());
+        return Some(exe);
     }
 
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .ok_or_else(|| "取不到 LOCALAPPDATA".to_string())?;
+        .ok_or_else(|| "取不到 LOCALAPPDATA".to_string())
+        .ok()?;
 
-    // 该版本的启动器候选目录（先按版本排，再退到另一个名字）。
+    // 启动器候选目录（先按版本排，再退到另一个名字）。
     let dirs: Vec<PathBuf> = match region {
         QoderRegion::Cn => vec![
             local.join("Qoder CN").join("Qoder CN Launcher"),
             local.join("Qoder CN").join("Qoder Launcher"),
             local.join("Qoder").join("Qoder CN Launcher"),
-        ],
-        QoderRegion::Global => vec![
-            local.join("Qoder").join("Qoder Launcher"),
-            local.join("Qoder").join("Qoder CN Launcher"),
-            local.join("Qoder CN").join("Qoder Launcher"),
         ],
     };
 
@@ -584,39 +571,31 @@ pub fn launch_desktop(region: QoderRegion) -> Result<String, String> {
         if !install_dir.is_empty() && !exe_name.is_empty() {
             let exe = PathBuf::from(&install_dir).join(&exe_name);
             if exe.is_file() {
-                std::process::Command::new(&exe)
-                    .spawn()
-                    .map_err(|e| format!("启动失败（{}）：{e}", exe.display()))?;
-                return Ok(exe.display().to_string());
+                return Some(exe);
             }
             // installDir 指对了但 exe 名字变了：在目录里找唯一的 exe 兜底。
             if let Some(found) = find_exe(&PathBuf::from(&install_dir)) {
-                std::process::Command::new(&found)
-                    .spawn()
-                    .map_err(|e| format!("启动失败（{}）：{e}", found.display()))?;
-                return Ok(found.display().to_string());
+                return Some(found);
             }
         }
         // 没有 install.ini 内容时，直接找启动器本身。
         for name in ["Qoder CN Launcher.exe", "Qoder Launcher.exe"] {
             let l = dir.join(name);
             if l.is_file() {
-                std::process::Command::new(&l)
-                    .spawn()
-                    .map_err(|e| format!("启动失败（{}）：{e}", l.display()))?;
-                return Ok(l.display().to_string());
+                return Some(l);
             }
         }
     }
+    None
+}
 
-    Err(format!(
-        "没找到 {} 的启动程序（找过：{}）",
-        region.display_name(),
-        dirs.iter()
-            .map(|d| d.display().to_string())
-            .collect::<Vec<_>>()
-            .join("；")
-    ))
+pub fn launch_desktop(region: QoderRegion) -> Result<String, String> {
+    let exe = resolve_desktop(region)
+        .ok_or_else(|| format!("没找到 {} 的启动程序", region.display_name()))?;
+    std::process::Command::new(&exe)
+        .spawn()
+        .map_err(|e| format!("启动失败（{}）：{e}", exe.display()))?;
+    Ok(exe.display().to_string())
 }
 
 /// 在安装目录里找一个主程序：优先名字里带 Qoder 的 exe，其次唯一的 exe。
@@ -858,13 +837,13 @@ mod tests {
     #[test]
     #[ignore]
     fn probe_placement() {
-        for region in [QoderRegion::Cn, QoderRegion::Global] {
+        for region in [QoderRegion::Cn] {
             let p = placement(region);
-            eprintln!("[placement] {} => {p:?}", region.as_str());
+            crate::logc!("[placement] {} => {p:?}", region.as_str());
             match &p {
-                Placement::Outside => eprintln!("   → 放行（可以安全杀进程）"),
-                Placement::Hosted { evidence } => eprintln!("   → 拦（{evidence}）"),
-                Placement::Unknown { reason } => eprintln!("   → 拦（{reason}）"),
+                Placement::Outside => crate::logc!("   → 放行（可以安全杀进程）"),
+                Placement::Hosted { evidence } => crate::logc!("   → 拦（{evidence}）"),
+                Placement::Unknown { reason } => crate::logc!("   → 拦（{reason}）"),
             }
         }
     }
@@ -876,7 +855,7 @@ mod tests {
         let procs = client_processes();
         let kinds: std::collections::BTreeSet<&str> =
             procs.iter().map(|(n, _)| n.as_str()).collect();
-        eprintln!("[guard] 命中进程数：{} / 类型：{kinds:?}", procs.len());
+        crate::logc!("[guard] 命中进程数：{} / 类型：{kinds:?}", procs.len());
     }
 
     /// 探测：把数据目录下所有 `*.v1.dat` 都试解一遍，打印键名（不打印任何值）。
@@ -884,7 +863,7 @@ mod tests {
     #[ignore]
     fn probe_all_v1_dat_files() {
         let Some(dir) = desktop_dir(QoderRegion::Cn) else {
-            eprintln!("没有桌面端目录");
+            crate::logc!("没有桌面端目录");
             return;
         };
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -901,10 +880,10 @@ mod tests {
                         .as_object()
                         .map(|o| o.keys().cloned().collect())
                         .unwrap_or_default();
-                    eprintln!("[{}] 解开了，顶层键：{keys:?}", name);
+                    crate::logc!("[{}] 解开了，顶层键：{keys:?}", name);
                     if v.get("profiles").is_some() {
                         // overlays 里的 profiles 实测是空对象，只有昵称迁移记录。
-                        eprintln!(
+                        crate::logc!(
                             "[{}] profiles 条目数 = {}",
                             name,
                             v.pointer("/profiles")
@@ -914,10 +893,10 @@ mod tests {
                         );
                     }
                     if let Some(arr) = v.as_array() {
-                        eprintln!("[{}] 是数组，长度 {}", name, arr.len());
+                        crate::logc!("[{}] 是数组，长度 {}", name, arr.len());
                     }
                 }
-                Err(err) => eprintln!("[{name}] 解不开：{err}"),
+                Err(err) => crate::logc!("[{name}] 解不开：{err}"),
             }
         }
     }
@@ -935,7 +914,7 @@ mod tests {
                             .as_object()
                             .map(|o| o.keys().cloned().collect())
                             .unwrap_or_default();
-                        eprintln!("[auth.v1.dat] 解密成功，顶层键：{keys:?}");
+                        crate::logc!("[auth.v1.dat] 解密成功，顶层键：{keys:?}");
                         if let Some(user) = v.get("user").and_then(|u| u.as_object()) {
                             let uk: Vec<String> = user
                                 .keys()
@@ -952,12 +931,12 @@ mod tests {
                                     format!("{k}:{ty}")
                                 })
                                 .collect();
-                            eprintln!("[auth.v1.dat] user 字段：{uk:?}");
+                            crate::logc!("[auth.v1.dat] user 字段：{uk:?}");
                         }
                         assert!(v.is_object(), "解密结果应是对象");
                     }
                     Err(e) => {
-                        eprintln!("[auth.v1.dat] 解密失败：{e}");
+                        crate::logc!("[auth.v1.dat] 解密失败：{e}");
                         assert!(e.contains("DPAPI") || e.contains("GCM") || e.contains("JSON"));
                     }
                 }

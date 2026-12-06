@@ -60,8 +60,8 @@ fn main_run() -> Vec<Line> {
         s.backup_before_write, s.sync_workbuddy_automations
     )));
 
-    // ③ Trae 客户端（国内外各一档）：探测主程序，没装则 SKIP。
-    for key in ["trae-cn", "trae-intl"] {
+    // ③ Trae 客户端：探测主程序，没装则 SKIP（国际版已下线，表里只剩国内两条）。
+    for key in ["trae-cn", "solo-cn"] {
         match trae_discover::get_client(key) {
             Some(c) => match trae_discover::detect_exe(c) {
                 Some(p) => out.push(Line::Ok(format!("{} 主程序：{}", c.label, p.display()))),
@@ -79,8 +79,8 @@ fn main_run() -> Vec<Line> {
     let wb = workbuddy_vault::load_accounts();
     out.push(Line::Ok(format!("WorkBuddy 账号库：{} 个账号", wb.len())));
 
-    // ⑤ Qoder 两区域：账号库 + 会话库。
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    // ⑤ Qoder：账号库 + 会话库（国际版已下线）。
+    for region in [QoderRegion::Cn] {
         let name = region.display_name();
         match qoder_accounts::list(region) {
             Ok(list) => out.push(Line::Ok(format!("{name} 账号库：{} 个账号", list.len()))),
@@ -100,7 +100,7 @@ fn main_run() -> Vec<Line> {
     }
 
     // ⑥ 托管判定：只报结论，不参与判定（它取决于「这次是怎么启动的」）。
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    for region in [QoderRegion::Cn] {
         let p = qoder_auth_dat::placement(region);
         out.push(Line::Info(format!(
             "托管判定 {}：{}",

@@ -16,7 +16,7 @@
 //! ## 包结构
 //!
 //! ```text
-//! twinswitch-qoder-global_20261110_124500.zip
+//! twinswitch-qoder-cn_20261110_124500.zip
 //! ├── manifest.json                 # 版本、来源、清单（与另两个产品同一套结构）
 //! └── sessions/<新 session_id>.json # { "session": {列→值}, "messages": [ {列→值}, … ] }
 //! ```

@@ -9,7 +9,7 @@ use wb_switch_core::modules::{qoder_accounts, qoder_api, qoder_realm::QoderRegio
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    for region in [QoderRegion::Cn] {
         let list = match qoder_accounts::list(region) {
             Ok(v) => v,
             Err(e) => {

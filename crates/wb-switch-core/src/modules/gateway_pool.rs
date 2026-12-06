@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::modules::config::store_dir;
@@ -41,6 +41,9 @@ pub struct PoolEntry {
     pub remaining: Option<f64>,
     /// 到期时间（毫秒）。`None` = 没有明确到期。
     pub expires_at: Option<i64>,
+    /// `expires_at` 的来源：`credits` = 积分包到期；`token` = 积分到期没查到，
+    /// **退回了登录态/令牌到期**（排序会失真，界面据此标注）；`unknown` = 完全未知。
+    pub expiry_source: &'static str,
     /// 能不能用；不能时 `reason` 说明原因。
     pub usable: bool,
     pub reason: Option<String>,
@@ -83,7 +86,7 @@ impl PoolEntry {
 // 会话粘性：同一段对话固定用同一个账号
 // ---------------------------------------------------------------------------
 
-/// 会话 → 账号 key 的绑定表（进程内）。
+/// 会话 → 账号 key 的绑定表（**纯内存**，重启即清空，见 [`sticky_map`]）。
 ///
 /// **为什么必须有这张表**：Trae 的上游会话 ID 由 `session_seed(model, uid, …)` 派生，
 /// **uid 参与指纹**。所以同一段对话中途换号 ⇒ 上游认为「这是另一个会话」⇒ 前缀缓存全失效，
@@ -96,28 +99,59 @@ impl PoolEntry {
 ///
 /// 会话指纹用 [`crate::modules::gateway_stream::session_seed`] 的**前两段**（模型 + 首条 user），
 /// 不含 uid —— 正好就是「这段对话是谁」。
-fn sticky_path() -> std::path::PathBuf {
-    crate::modules::config::store_dir().join("gateway-sticky.json")
+///
+/// **清理**：会话结束在网关侧没有信号，绑定靠 TTL（最后命中 24h）+ 512 条
+/// LRU 双保险回收，见 [`StickyRecord`] / [`STICKY_TTL_MS`]。每次请求都会
+/// 续期并顺手清扫，无需常驻定时器。
+///
+/// 为什么不落盘（2026-12-06 用户决定）：每次请求都会「查表 → 续期 → 顺手清扫」，
+/// 内存版没有每请求一次的磁盘写；代价是重启丢绑定 —— 重启后的第一条请求全部
+/// 重新选号，跑过重启的长对话会断一次上游会话（丢前缀缓存），可接受。
+fn sticky_map() -> &'static Mutex<HashMap<String, StickyRecord>> {
+    static MAP: OnceLock<Mutex<HashMap<String, StickyRecord>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 进程内绑定表（读盘一次、写时落盘，重启后仍能接上同一段对话）。
-fn sticky_map() -> &'static Mutex<HashMap<String, String>> {
-    static MAP: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        let loaded = std::fs::read_to_string(sticky_path())
-            .ok()
-            .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
-            .unwrap_or_default();
-        Mutex::new(loaded)
-    })
+/// 一条绑定：账号 key + **最后命中时刻**（毫秒）。
+///
+/// 「会话结束」在网关侧**没有信号**（无状态 API，客户端只发一条条请求），
+/// 所以用「最后命中超过 TTL」近似会话已结束：到点自动清掉，不必等
+/// 512 条上限的 LRU 把它们挤出去，也不会让死绑定永久霸位。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StickyRecord {
+    key: String,
+    #[serde(default)]
+    last_hit: i64,
 }
+
+/// 绑定过期时长：最后命中超过它就当「会话已结束」。
+///
+/// 取 24h：`conversation_key` **故意不含日期**（跨零点的同一段对话要继续粘，
+/// 见 `gateway_stream`），TTL 必须比一次长对话的生命期长，否则跑过夜的
+/// 任务会在凌晨被清掉换号、丢前缀缓存。
+const STICKY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// 绑定表上限：只留最近这么多段对话，避免无限增长（LRU 用「最近写入」近似）。
 const STICKY_MAX: usize = 512;
 
-/// 查这段对话绑定的账号 key。
+/// 把过期绑定清掉（每次写入顺手做）。返回清掉多少条。
+fn evict_expired(m: &mut HashMap<String, StickyRecord>) -> usize {
+    let now = now_ms();
+    let before = m.len();
+    m.retain(|_, r| now - r.last_hit <= STICKY_TTL_MS);
+    before - m.len()
+}
+
+/// 查这段对话绑定的账号 key（顺手刷新最后命中 —— 还在跑的对话不会被 TTL 误杀）。
 pub fn sticky_lookup(conv: &str) -> Option<String> {
-    sticky_map().lock().ok()?.get(conv).cloned()
+    let mut m = sticky_map().lock().ok()?;
+    let rec = m.get_mut(conv)?;
+    if now_ms() - rec.last_hit > STICKY_TTL_MS {
+        m.remove(conv);
+        return None;
+    }
+    rec.last_hit = now_ms();
+    Some(rec.key.clone())
 }
 
 /// 记下这段对话用的账号（覆盖写：换号后以最新的为准）。
@@ -128,24 +162,20 @@ pub fn sticky_bind(conv: &str, key: &str) {
     let Ok(mut m) = sticky_map().lock() else { return };
     // 近似 LRU：超限时按插入顺序丢最早的一批（HashMap 无顺序，这里直接截断到上限的 3/4）。
     if m.len() >= STICKY_MAX && !m.contains_key(conv) {
-        let keep: Vec<(String, String)> = m.iter().skip(m.len() / 4).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let keep: Vec<(String, StickyRecord)> =
+            m.iter().skip(m.len() / 4).map(|(k, v)| (k.clone(), v.clone())).collect();
         m.clear();
         m.extend(keep);
     }
-    m.insert(conv.to_string(), key.to_string());
-    if let Ok(text) = serde_json::to_string(&*m) {
-        let _ = std::fs::write(sticky_path(), text);
-    }
+    m.insert(conv.to_string(), StickyRecord { key: key.to_string(), last_hit: now_ms() });
+    // 「会话结束」没有信号，每次写入顺手按 TTL 清扫 —— 这就是回收时机。
+    evict_expired(&mut m);
 }
 
 /// 忘掉这段对话的绑定（那个账号不可用时调用，下次重新按紧迫度选）。
 pub fn sticky_forget(conv: &str) {
     let Ok(mut m) = sticky_map().lock() else { return };
-    if m.remove(conv).is_some() {
-        if let Ok(text) = serde_json::to_string(&*m) {
-            let _ = std::fs::write(sticky_path(), text);
-        }
-    }
+    m.remove(conv);
 }
 
 /// 全部账号（已排序：最紧迫在前）。
@@ -155,14 +185,9 @@ pub fn snapshot() -> Vec<PoolEntry> {
     out.extend(workbuddy_entries());
     out.extend(trae_entries());
     // 「设为默认」的账号优先（用户显式指定过，就该先用它），其余按最紧迫。
-    let defaults = [
-        crate::modules::qoder_accounts::default_uid(
-            crate::modules::qoder_realm::QoderRegion::Cn,
-        ),
-        crate::modules::qoder_accounts::default_uid(
-            crate::modules::qoder_realm::QoderRegion::Global,
-        ),
-    ];
+    let defaults = [crate::modules::qoder_accounts::default_uid(
+        crate::modules::qoder_realm::QoderRegion::Cn,
+    )];
     let is_default = |e: &PoolEntry| {
         defaults
             .iter()
@@ -767,6 +792,7 @@ fn qoder_entries() -> Vec<PoolEntry> {
                 label: a.label(),
                 remaining: a.credits,
                 expires_at: a.credits_expire_at,
+                expiry_source: if a.credits_expire_at.is_some() { "credits" } else { "unknown" },
                 usable,
                 cooldown_until: None,
                 cooldown_kind: None,
@@ -853,6 +879,15 @@ fn workbuddy_entries() -> Vec<PoolEntry> {
             let credit = credits.get(&uid).or_else(|| credits.get(acc_id));
             let remaining = credit.and_then(|c| c.0);
             let expires_at = credit.and_then(|c| c.1).or(token_expires);
+            // 来源要如实告诉界面：退回「登录态到期」说明积分到期还没查到，
+            // 排序在此时会失真（WB 排到最后），用户得知道这一点。
+            let expiry_source: &'static str = if credit.and_then(|c| c.1).is_some() {
+                "credits"
+            } else if token_expires.is_some() {
+                "token"
+            } else {
+                "unknown"
+            };
             let now = qoder_accounts::now_ms();
             let expired = expires_at.map(|t| t <= now).unwrap_or(false);
             // ★ 服务端已作废的凭据：`exp` 还在未来（被踢下线时不会改 exp），
@@ -873,6 +908,7 @@ fn workbuddy_entries() -> Vec<PoolEntry> {
                 label,
                 remaining,
                 expires_at,
+                expiry_source,
                 usable,
                 cooldown_until: None,
                 cooldown_kind: None,
@@ -1075,7 +1111,7 @@ fn trae_entries() -> Vec<PoolEntry> {
         // ⚠️ 只算**有余额**的包：`credit_packs` 里混着大量已经用完的空包（remaining=0），
         // 它们的 `expire_at` 常常就在几小时后 —— 取最小值会把「已用完的包明天过期」
         // 显示成「这个账号的积分 10 小时后到期」（用户实测对不上）。
-        let expires_at = profile
+        let credit_expires = profile
             .as_ref()
             .and_then(|v| v.get("credit_packs"))
             .and_then(Value::as_array)
@@ -1085,15 +1121,22 @@ fn trae_entries() -> Vec<PoolEntry> {
                     .filter(|p| p.get("remaining").and_then(Value::as_f64).unwrap_or(0.0) > 0.0)
                     .filter_map(|p| p.get("expire_at").and_then(Value::as_i64))
                     .min()
-            })
-            .or_else(|| {
-                oauth
-                    .as_ref()
-                    .and_then(|v| v.get("expiredAt"))
-                    .and_then(Value::as_str)
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|t| t.timestamp_millis())
             });
+        let expires_at = credit_expires.or_else(|| {
+            oauth
+                .as_ref()
+                .and_then(|v| v.get("expiredAt"))
+                .and_then(Value::as_str)
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.timestamp_millis())
+        });
+        let expiry_source: &'static str = if credit_expires.is_some() {
+            "credits"
+        } else if expires_at.is_some() {
+            "token"
+        } else {
+            "unknown"
+        };
 
         // ⚠️⚠️ 「可用」必须等于「**真能发出去**」。
         // 旧判据是「oauth.json 里有 privateKeyPEM」—— 那只是**签名私钥**，
@@ -1109,6 +1152,7 @@ fn trae_entries() -> Vec<PoolEntry> {
             label,
             remaining,
             expires_at,
+            expiry_source,
             usable: has_cred && !expired,
             reason: if !has_cred {
                 Some("缺少可用登录态｜到 Trae 账号页用「扫码添加账号」重新授权这个账号".into())
@@ -1173,7 +1217,7 @@ pub struct Selection {
 /// - 裸模型名：查 `models.json`（`{"trae-cn":["glm-5"]}`），返回所有提供它的作用域
 /// 作用域**短别名**（用户手打友好）：
 /// `trae` → `trae-cn`、`wb` → `wb-cn`、`qoder` → `qoder-cn`；
-/// 国际版用 `-g` 后缀：`trae-g` / `wb-g` / `qoder-g`。
+/// 国际版用 `-g` 后缀：`trae-g` / `wb-g`（Qoder 国际版已下线）。
 ///
 /// 全称永远有效；别名只是省打字，且**必须在解析前缀时归一化**，
 /// 否则 `wb:glm-5.3` 会被当成未知作用域。
@@ -1184,7 +1228,6 @@ pub fn scope_alias(scope: &str) -> &str {
         "wb" => "wb-cn",
         "wb-g" => "wb-global",
         "qoder" => "qoder-cn",
-        "qoder-g" => "qoder-global",
         other => other,
     }
 }
@@ -1201,8 +1244,8 @@ pub fn resolve_scopes(model: &str) -> Result<(String, Vec<String>), String> {
         }
         if !is_known_scope(ns) {
             return Err(format!(
-                "未知作用域 {ns}（可用：trae-cn / trae-global / wb-cn / wb-global / qoder-cn / qoder-global，\
-                 或短别名 trae / trae-g / wb / wb-g / qoder / qoder-g）"
+                "未知作用域 {ns}（可用：trae-cn / trae-global / wb-cn / wb-global / qoder-cn，\
+                 或短别名 trae / trae-g / wb / wb-g / qoder）"
             ));
         }
         return Ok((rest.trim().to_string(), vec![ns.to_string()]));
@@ -1299,10 +1342,7 @@ pub fn normalize_model_key(s: &str) -> String {
 }
 
 fn is_known_scope(s: &str) -> bool {
-    matches!(
-        s,
-        "wb-cn" | "wb-global" | "trae-cn" | "trae-global" | "qoder-cn" | "qoder-global"
-    )
+    matches!(s, "wb-cn" | "wb-global" | "trae-cn" | "trae-global" | "qoder-cn")
 }
 
 /// 读模型目录（空 = 没登记）。
@@ -1451,6 +1491,7 @@ mod floor_tests {
             label: "u1".into(),
             remaining,
             expires_at: None,
+            expiry_source: "credits",
             usable: true,
             reason: None,
             cooldown_until: None,
@@ -1567,6 +1608,7 @@ mod tests {
             label: key.to_string(),
             remaining: Some(100.0),
             expires_at: exp,
+            expiry_source: "credits",
             usable: true,
             reason: None,
             cooldown_until: None,
@@ -1619,6 +1661,21 @@ mod tests {
         sticky_bind("x", "");
         assert_eq!(sticky_lookup("x"), None);
     }
+
+    /// TTL 清理：最后命中超过 24h 的绑定当「会话已结束」清掉，还活着的留下。
+    #[test]
+    fn sticky_records_expire_by_last_hit() {
+        let now = now_ms();
+        let mut m = HashMap::new();
+        m.insert("fresh".to_string(), StickyRecord { key: "trae:a".into(), last_hit: now });
+        m.insert(
+            "stale".to_string(),
+            StickyRecord { key: "trae:b".into(), last_hit: now - STICKY_TTL_MS - 1 },
+        );
+        assert_eq!(evict_expired(&mut m), 1);
+        assert!(m.contains_key("fresh"));
+        assert!(!m.contains_key("stale"));
+    }
     use super::*;
 
     /// 上游文案里的「将在 2026-10-24 22:04:42 UTC+8 重置」要能抠出来 ——
@@ -1650,10 +1707,6 @@ mod tests {
     fn short_aliases_map_to_real_scopes() {
         assert_eq!(resolve_scopes("wb:glm-5.3").unwrap().1, vec!["wb-cn".to_string()]);
         assert_eq!(resolve_scopes("trae:glm-5.3").unwrap().1, vec!["trae-cn".to_string()]);
-        assert_eq!(
-            resolve_scopes("qoder-g:qmodel").unwrap().1,
-            vec!["qoder-global".to_string()]
-        );
         assert_eq!(resolve_scopes("wb-g:x").unwrap().1, vec!["wb-global".to_string()]);
     }
 
@@ -1689,11 +1742,12 @@ mod tests {
     }
 
     #[test]
-    fn known_scopes_cover_all_six() {
-        for s in ["wb-cn", "wb-global", "trae-cn", "trae-global", "qoder-cn", "qoder-global"] {
+    fn known_scopes_are_all_recognised() {
+        for s in ["wb-cn", "wb-global", "trae-cn", "trae-global", "qoder-cn"] {
             assert!(is_known_scope(s), "{s}");
         }
         assert!(!is_known_scope("wb-cn-x"));
+        assert!(!is_known_scope("qoder-global"), "国际版已下线");
     }
 
     /// 2026-10-24 用户贴回来的**上游原文**（WorkBuddy 网关实拍）——
@@ -1869,7 +1923,7 @@ mod tests {
     fn urgency_sorts_missing_expiry_last() {
         let mk = |expires_at: Option<i64>| PoolEntry {
             key: "k".into(), product: "p".into(), scope: "s".into(), label: "l".into(),
-            remaining: None, expires_at, usable: true, reason: None, cooldown_until: None, cooldown_kind: None,
+            remaining: None, expires_at, expiry_source: "credits", usable: true, reason: None, cooldown_until: None, cooldown_kind: None,
             limited_models: Vec::new(),
         };
         assert!(mk(Some(100)).urgency() < mk(Some(200)).urgency());
@@ -1891,12 +1945,12 @@ mod lock_scope_probe {
             "trae:deepseek-v4.1-flash",
         ] {
             match preview(m) {
-                Ok(sel) => eprintln!(
+                Ok(sel) => crate::logc!(
                     "[probe] {m} → 候选={:?} 选中={:?}",
                     sel.candidates,
                     sel.picked.as_ref().map(|p| format!("{} / {}", p.label, p.scope))
                 ),
-                Err(e) => eprintln!("[probe] {m} → 失败：{e}"),
+                Err(e) => crate::logc!("[probe] {m} → 失败：{e}"),
             }
         }
     }

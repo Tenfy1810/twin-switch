@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 
 import { CacheHitCard } from "@/components/cache-hit-card";
 import { GatewayLivePanel } from "@/components/gateway-live-panel";
-import { GatewayTabs } from "@/components/gateway-tabs";
 import { gatewayStatus } from "@/lib/api";
 
 /**
@@ -40,7 +39,7 @@ export default function GatewayLivePage() {
           三段的高度都是固定的，所以切换条在两页的 y 坐标相同；改动这里请同步另一页。 */}
       <header className="flex flex-col gap-2">
         <div className="flex h-8 items-center justify-between gap-3">
-          <h1 className="truncate text-lg font-semibold leading-8">实时监控</h1>
+          <h1 className="truncate text-lg font-semibold leading-8">网关监控</h1>
         </div>
 
         <p className="line-clamp-2 min-h-8 text-xs text-muted-foreground">
@@ -48,8 +47,6 @@ export default function GatewayLivePage() {
           数据在内存里统计，只反映<strong className="font-medium">本次启动以来</strong>；历史账本看
           <code className="mx-1 text-[11px]">gateway-metrics.jsonl</code>。
         </p>
-
-        <GatewayTabs />
       </header>
 
       {err && (

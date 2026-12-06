@@ -3003,7 +3003,7 @@ mod tests {
         let sessions = match workbuddy_source::list_sessions() {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("本机读不到 WorkBuddy 数据，跳过：{e}");
+                crate::logc!("本机读不到 WorkBuddy 数据，跳过：{e}");
                 return;
             }
         };
@@ -3113,7 +3113,7 @@ mod tests {
                 }
             }
         }
-        eprintln!("真机自检：{turns} 个回合 / {tools} 个工具项，字段全部齐备");
+        crate::logc!("真机自检：{turns} 个回合 / {tools} 个工具项，字段全部齐备");
     }
 
     #[test]

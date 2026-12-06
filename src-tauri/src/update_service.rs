@@ -281,7 +281,7 @@ fn advance_progress(downloaded: u64, total: Option<u64>) -> Option<u8> {
 /// `check_update` 完全同形的结果。已有更新任务在跑时直接返回忙碌错误，不并发触发第二次。
 pub async fn check<R: Runtime>(app: &AppHandle<R>, proxy: Option<&str>, force: bool) -> Value {
     let Some(_busy) = BusyGuard::acquire() else {
-        eprintln!("[更新] 已有任务在跑，跳过本次检查");
+        wb_switch_core::logc!("[更新] 已有任务在跑，跳过本次检查");
         let mut value = json!({
             "ok": false,
             "error": BUSY_MESSAGE,
@@ -290,11 +290,11 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>, proxy: Option<&str>, force: b
         value["releaseUrl"] = json!(release_url());
         return value;
     };
-    eprintln!("[更新] 检查更新（force={force}）");
+    wb_switch_core::logc!("[更新] 检查更新（force={force}）");
     set_phase(app, begin_check());
     let result = update::update_check(proxy, force).await;
     let snapshot = set_phase(app, apply_check_result(&result));
-    eprintln!(
+    wb_switch_core::logc!(
         "[更新] 检查结果：{:?} latest={:?}",
         snapshot.phase, snapshot.latest
     );
@@ -307,10 +307,10 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>, proxy: Option<&str>, force: b
 /// 重复调用由 `BUSY` 拒绝。
 pub fn start_download<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let Some(busy) = BusyGuard::acquire() else {
-        eprintln!("[更新] 已有任务在跑，跳过本次下载");
+        wb_switch_core::logc!("[更新] 已有任务在跑，跳过本次下载");
         return Err(BUSY_MESSAGE.to_string());
     };
-    eprintln!("[更新] 启动下载任务");
+    wb_switch_core::logc!("[更新] 启动下载任务");
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _busy = busy;
@@ -318,20 +318,20 @@ pub fn start_download<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             // 下载完成：包先暂存，等用户点「重启并安装」时才真正安装。
             Ok(Some(package)) => {
                 let version = package.version.clone();
-                eprintln!("[更新] 下载完成 v{version}（{} 字节）", package.bytes.len());
+                wb_switch_core::logc!("[更新] 下载完成 v{version}（{} 字节）", package.bytes.len());
                 store_package(package);
                 set_phase(&app, mark_ready_to_restart(&version));
             }
             // 更新源已无可用包（版本已追平）。
             Ok(None) => {
-                eprintln!("[更新] 更新源无可用更新包，转为已是最新");
+                wb_switch_core::logc!("[更新] 更新源无可用更新包，转为已是最新");
                 set_phase(
                     &app,
                     apply_check_result(&json!({"ok": true, "hasUpdate": false})),
                 );
             }
             Err(message) => {
-                eprintln!("[更新] 下载失败：{message}");
+                wb_switch_core::logc!("[更新] 下载失败：{message}");
                 set_phase(&app, fail(message));
             }
         }
@@ -355,7 +355,7 @@ pub async fn restart<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         bytes,
         update,
     } = package;
-    eprintln!("[更新] 开始安装 v{version}");
+    wb_switch_core::logc!("[更新] 开始安装 v{version}");
     // 安装要解压整包并替换应用文件，放 blocking 线程，别占住 async worker。
     let installed = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
     match installed {
@@ -366,20 +366,20 @@ pub async fn restart<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             Err(error) => {
                 // 包已装好，重启失败只剩「手动重启」一条路：明确告知，避免用户以为要重下。
                 let message = format!("v{version} 已安装，请手动重启应用完成升级：{error}");
-                eprintln!("[更新] 重启失败：{message}");
+                wb_switch_core::logc!("[更新] 重启失败：{message}");
                 set_phase(app, fail(message.clone()));
                 Err(message)
             }
         },
         Ok(Err(error)) => {
             let message = format!("安装 v{version} 失败：{error}");
-            eprintln!("[更新] {message}");
+            wb_switch_core::logc!("[更新] {message}");
             set_phase(app, fail(message.clone()));
             Err(message)
         }
         Err(error) => {
             let message = format!("安装 v{version} 失败：{error}");
-            eprintln!("[更新] {message}");
+            wb_switch_core::logc!("[更新] {message}");
             set_phase(app, fail(message.clone()));
             Err(message)
         }

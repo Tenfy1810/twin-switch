@@ -162,7 +162,7 @@ export function QoderMachineCard() {
               <div>
                 machineId：
                 {st.machineId ? "✓" : <span className="text-amber-600">缺</span>}
-                {st.autoMachineId.global || st.autoMachineId.cn ? "（自动读自客户端）" : ""}
+                {st.autoMachineId.cn ? "（自动读自客户端）" : ""}
               </div>
               <div className="sm:col-span-2">
                 主机名：<code className="font-mono">{st.hostname}</code> · 系统：{" "}
@@ -173,11 +173,11 @@ export function QoderMachineCard() {
               </div>
               <div className="sm:col-span-2">
                 取身份方式：
-                {st.source?.cn === "umid" || st.source?.global === "umid" ? (
+                {st.source?.cn === "umid" ? (
                   <span className="text-emerald-600 dark:text-emerald-400">
                     本机客户端现取（装了客户端即可，无需搬配置）
                   </span>
-                ) : st.source?.cn === "config" || st.source?.global === "config" ? (
+                ) : st.source?.cn === "config" ? (
                   <span>配置文件（抓包手填 / 从别的机器导入）</span>
                 ) : (
                   <span className="text-amber-600 dark:text-amber-400">

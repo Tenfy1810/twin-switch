@@ -55,9 +55,10 @@ pub const SWITCH_WEIGHT: u64 = 3;
 /// ⚠️ `solo-cn`（TRAE SOLO CN）已弃用并从列表移除（2026-11-05）：
 /// 网关早就不认它，账号也统一在 `trae-cn` 下，留着它只会让后来的人以为它还在用。
 ///
-/// 不在表里的 key 排在所有在表 key 之后 —— 所以即使老机器的使用记录里还留着
-/// `solo-cn`，它也不会被排到前面（`order_keys` 只对**实际检测到的**客户端排序）。
-pub const DEFAULT_PREFERENCE: &[&str] = &["trae-cn", "trae-intl"];
+/// ⚠️ 国际版 `trae-intl` 已下线（2026-12-07 用户要求），同样从列表移除；
+/// 老机器使用记录里残留的 key 不会被排到前面（`order_keys` 只对**实际检测到的**客户端排序，
+/// 而国际版客户端已不在 `CLIENTS` 表里，根本不会被检测出来）。
+pub const DEFAULT_PREFERENCE: &[&str] = &["trae-cn"];
 
 /// 单个客户端的使用记录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,7 +115,7 @@ pub fn usage_map() -> BTreeMap<String, ClientUsage> {
         return BTreeMap::new();
     };
     let Ok(store) = serde_json::from_str::<UsageStore>(&text) else {
-        eprintln!("[client-usage] 解析失败，本次按「没有历史」处理：{:?}", usage_path());
+        crate::logc!("[client-usage] 解析失败，本次按「没有历史」处理：{:?}", usage_path());
         return BTreeMap::new();
     };
     if store.version != USAGE_VERSION {
@@ -135,7 +136,7 @@ fn save(store: &UsageStore) {
     if let Err(e) = atomic_write(&path, &text) {
         // 排序偏好写不进去不值得报错给用户，但必须留痕，否则「记忆功能没生效」会变成
         // 一个查不出来的谜。
-        eprintln!("[client-usage] 写入失败 {:?}: {e}", path);
+        crate::logc!("[client-usage] 写入失败 {:?}: {e}", path);
     }
 }
 
@@ -287,7 +288,7 @@ pub fn reset() {
     let path = usage_path();
     if path.exists() {
         if let Err(e) = std::fs::remove_file(&path) {
-            eprintln!("[client-usage] 删除失败 {:?}: {e}", path);
+            crate::logc!("[client-usage] 删除失败 {:?}: {e}", path);
         }
     }
 }
@@ -318,11 +319,11 @@ mod tests {
     /// 但也不能被丢掉（万一真有残留目录，列表里还得看得见）。这里一并锁住。
     #[test]
     fn empty_history_falls_back_to_trae_first() {
-        let keys = ["solo-cn", "trae-intl", "trae-cn", "solo-intl"];
+        let keys = ["solo-cn", "trae-cn"];
         let got = order_keys(&keys, &BTreeMap::new());
         assert_eq!(
             got,
-            vec!["trae-cn", "trae-intl", "solo-cn", "solo-intl"],
+            vec!["trae-cn", "solo-cn"],
             "内置偏好先排 trae，不在表里的（solo）落到后面按字典序"
         );
     }
@@ -363,19 +364,19 @@ mod tests {
         let u = usage(&[
             ("trae-cn", 2, 0, 500),
             ("solo-cn", 2, 0, 900),
-            ("solo-intl", 2, 0, 500),
+            ("aaa", 2, 0, 500),
         ]);
-        let got = order_keys(&["trae-cn", "solo-cn", "solo-intl"], &u);
+        let got = order_keys(&["trae-cn", "solo-cn", "aaa"], &u);
         assert_eq!(
             got,
-            vec!["solo-cn", "trae-cn", "solo-intl"],
+            vec!["solo-cn", "trae-cn", "aaa"],
             "先按 lastUsedAt，再按内置偏好"
         );
     }
 
-    /// 内置偏好顺序本身不能忘掉 solo-cn 第一（改这张表就等于改了默认体验）。
+    /// 内置偏好顺序本身不能忘掉 trae-cn 第一（改这张表就等于改了默认体验）。
     #[test]
-    fn default_preference_starts_with_solo_cn() {
+    fn default_preference_starts_with_trae_cn() {
         assert_eq!(DEFAULT_PREFERENCE.first().copied(), Some("trae-cn"));
     }
 
@@ -419,13 +420,10 @@ mod tests {
     /// 两个都跑不起来时也要保持稳定顺序（别让排序把列表抖乱）。
     #[test]
     fn neither_runnable_still_stable() {
-        let mut cs = vec![
-            fake_client("solo-intl", false),
-            fake_client("trae-intl", false),
-        ];
-        let order = vec!["trae-intl".to_string(), "solo-intl".to_string()];
+        let mut cs = vec![fake_client("aaa", false), fake_client("bbb", false)];
+        let order = vec!["bbb".to_string(), "aaa".to_string()];
         sort_with_order(&mut cs, &order);
         let got: Vec<&str> = cs.iter().map(|c| c.key).collect();
-        assert_eq!(got, vec!["trae-intl", "solo-intl"]);
+        assert_eq!(got, vec!["bbb", "aaa"]);
     }
 }

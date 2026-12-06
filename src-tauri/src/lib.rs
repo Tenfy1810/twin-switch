@@ -86,9 +86,9 @@ pub fn run() {
     // 放在这里的额外理由：`Builder::build()` 里单实例插件命中已有实例会直接
     // `std::process::exit(0)`，那种情况下什么活都不该干 —— 更别说搬目录。
     let (store_dir, migration_note) = wb_switch_core::modules::config::ensure_store_dir_ready();
-    eprintln!("[startup] 数据目录: {}", store_dir.display());
+    wb_switch_core::logc!("[startup] 数据目录: {}", store_dir.display());
     if let Some(note) = migration_note {
-        eprintln!("[startup] 数据目录提示:\n{note}");
+        wb_switch_core::logc!("[startup] 数据目录提示:\n{note}");
     }
 
     let mut builder = tauri::Builder::default();
@@ -136,9 +136,9 @@ pub fn run() {
             // 积分共享网关：**受开关控制**（`~/.twin-switch/gateway.json` 的 enabled）。
             // 关掉时不监听任何端口；绑定失败只记日志，不影响主界面。
             if !wb_switch_core::modules::gateway_server::enabled() {
-                eprintln!("[gateway] 积分共享已关闭（设置里可开启），本次不启动网关");
+                wb_switch_core::logc!("[gateway] 积分共享已关闭（设置里可开启），本次不启动网关");
             } else {
-            eprintln!(
+            wb_switch_core::logc!(
                 "[gateway] 绑定 {}",
                 if wb_switch_core::modules::gateway_server::lan_enabled() {
                     "0.0.0.0（局域网共享已开，非本机来源强制 Key）"
@@ -155,7 +155,7 @@ pub fn run() {
                 )
                 .await
                 {
-                    eprintln!("[gateway] {e}");
+                    wb_switch_core::logc!("[gateway] {e}");
                 }
             });
             }
@@ -163,7 +163,7 @@ pub fn run() {
             // 不做的话，应用崩一次就能把 WorkBuddy 一直晾在关闭状态（用户不一定会想到去开）。
             tauri::async_runtime::spawn(async move {
                 match wb_switch_core::modules::workbuddy_switch::resume_pending_restart() {
-                    Some(launched) => eprintln!(
+                    Some(launched) => wb_switch_core::logc!(
                         "[switch] 补拉上次推迟启动的 WorkBuddy：{}",
                         if launched { "已启动" } else { "已在运行或启动失败" }
                     ),
@@ -182,7 +182,7 @@ pub fn run() {
                 let r = wb_switch_core::modules::auto_checkin::maybe_run("auto").await;
                 let ran = r.get("ran").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
                 if ran > 0 {
-                    eprintln!("[auto-checkin] 本次自动签到执行了 {ran} 个平台");
+                    wb_switch_core::logc!("[auto-checkin] 本次自动签到执行了 {ran} 个平台");
                 }
             });
 
@@ -218,7 +218,7 @@ pub fn run() {
                         .map(|a| a.len())
                         .unwrap_or(0);
                     if ran > 0 {
-                        eprintln!("[auto-checkin] 定时触发：执行了 {ran} 个平台");
+                        wb_switch_core::logc!("[auto-checkin] 定时触发：执行了 {ran} 个平台");
                     }
                 }
             });
@@ -264,7 +264,7 @@ pub fn run() {
                     next_run = Some(std::time::Instant::now() + step);
                     let out = commands::credits_sample_once().await;
                     if out.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                        eprintln!(
+                        wb_switch_core::logc!(
                             "[credit-snapshot] 采样部分失败：{:?}",
                             out.get("errors").cloned().unwrap_or_default()
                         );
@@ -344,6 +344,7 @@ pub fn run() {
             commands::sessions_overview,
             commands::gateway_set_lan,
             commands::gateway_pool,
+            commands::gateway_console_logs,
             commands::gateway_priority_get,
             commands::gateway_priority_set,
             commands::gateway_routing,

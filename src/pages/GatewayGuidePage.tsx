@@ -318,7 +318,7 @@ export default function GatewayGuidePage() {
               <li>
                 · 想锁死某家：加前缀 <code className="font-mono">wb:glm-5.3</code> /{" "}
                 <code className="font-mono">trae:glm-5.3</code> /{" "}
-                <code className="font-mono">qoder:GLM-5.3</code>（国际版用 <code className="font-mono">-g</code>）
+                <code className="font-mono">qoder:GLM-5.3</code>
               </li>
               <li>
                 · Qoder 只露客户端里的名字（<code className="font-mono">GLM-5.3</code>），
@@ -568,8 +568,7 @@ set ANTHROPIC_AUTH_TOKEN=sk-ts-你的Key`}
             <span className="font-medium text-foreground">模型名报「未知作用域」</span>
             ：前缀写错了。可用：<code className="font-mono">trae</code> /{" "}
             <code className="font-mono">trae-g</code> / <code className="font-mono">wb</code> /{" "}
-            <code className="font-mono">wb-g</code> / <code className="font-mono">qoder</code> /{" "}
-            <code className="font-mono">qoder-g</code>。
+            <code className="font-mono">wb-g</code> / <code className="font-mono">qoder</code>。
           </p>
         </CardContent>
       </Card>

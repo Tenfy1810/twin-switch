@@ -82,7 +82,7 @@ pub fn acquire_or_exit<R: Runtime>(app: &AppHandle<R>) {
             app.manage(InstanceLock(Mutex::new(Some(file))));
         }
         LockAttempt::HeldByOther => {
-            eprintln!("[单实例] 已有实例持锁，本次启动退出");
+            wb_switch_core::logc!("[单实例] 已有实例持锁，本次启动退出");
             std::process::exit(0);
         }
         LockAttempt::Unavailable => {

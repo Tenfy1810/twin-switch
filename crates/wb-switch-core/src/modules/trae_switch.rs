@@ -612,8 +612,8 @@ fn make_rollback_dir() -> PathBuf {
 /// 执行冷切换到目标账号。
 /// 切号前置检查：**已合并、且本机已经没有它自己的程序的客户端**不许再切。
 ///
-/// ⚠️ 为什么必须硬拦：2026-10 官方把 TRAE SOLO 并进 Trae 之后（国内版 `solo-cn → trae-cn`、
-/// 国际版 `solo-intl → trae-intl`），SOLO 自己的程序没了、它的 `storage.json` 停在合并那一刻
+/// ⚠️ 为什么必须硬拦：2026-10 官方把 TRAE SOLO 并进 Trae 之后（国内版 `solo-cn → trae-cn`），
+/// SOLO 自己的程序没了、它的 `storage.json` 停在合并那一刻
 /// （真机实测：SOLO 的库与登录态自 2026-10-12 17:51 起再无任何写入）。继续往那个目录写
 /// 不会**报错**，只会**不生效** —— 用户看到的是「切了但没反应」，比直接拒绝更难排查。
 /// 所以这里把话说清楚：去承载方切，账号是同一批。
@@ -1050,7 +1050,7 @@ mod tests {
     /// 这次改动**不许**改变非合并客户端的行为：两套名字必须完全一致。
     #[test]
     fn own_and_fallback_names_agree_for_non_merged_clients() {
-        for key in ["trae-cn", "trae-intl"] {
+        for key in ["trae-cn"] {
             let c = get_client(key).unwrap();
             let mut a = own_kill_names(c);
             let mut b = kill_names(c);

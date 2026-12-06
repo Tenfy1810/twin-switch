@@ -603,7 +603,7 @@ pub async fn trae_import_account(client_key: String, payload: Value, prefer_name
 
 /// 把「已并入 `client_key` 的客户端」账号库里的账号全部并入它。
 ///
-/// 2026-10 官方把 TRAE SOLO 并进 Trae 时（国内版 → `trae-cn`，国际版 → `trae-intl`）
+/// 2026-10 官方把 TRAE SOLO 并进 Trae 时（国内版 → `trae-cn`）
 /// 只搬了程序与会话，**本工具自己的账号库**官方不会碰 ⇒ SOLO 下备份过的账号在承载方
 /// 下看不见、切不过去。
 /// `dry_run = true` 只预演（列出将搬哪些），一个字节都不写。
@@ -1438,7 +1438,19 @@ fn settings_snapshot(s: &settings::Settings, path: &std::path::Path) -> Value {
         // 与真正启动时用的是**同一个出口**，不会出现「显示 A、启动 B」。
         "workbuddyDetected": workbuddy_switch::resolve_exe()
             .map(|p| p.to_string_lossy().into_owned()),
+        // 自动探测到的 Qoder 主程序（分区域；同样与启动链同源，2026-12-07 补）。
+        "qoderDetected": qoder_detected_value(),
     })
+}
+
+/// Qoder 主程序探测结果（与 `launch_desktop` 同一出口，见 [`settings_snapshot`]）。
+/// 国际版已下线（2026-12-07 用户要求），只探测国内版。
+fn qoder_detected_value() -> Value {
+    let pick = || {
+        wb_switch_core::modules::qoder_auth_dat::resolve_desktop(qoder_realm::QoderRegion::Cn)
+            .map(|p| p.to_string_lossy().into_owned())
+    };
+    json!({ "cn": pick() })
 }
 
 /// 读设置（整库备份保留策略 + 写库前是否备份）。
@@ -1572,11 +1584,6 @@ pub async fn settings_set(patch: SettingsPatch) -> Result<Value, String> {
                         "国内版的主程序叫 `Qoder CN.exe`，选中的是 {file} —— 看起来是另一个版本"
                     ));
                 }
-                if region == qoder_realm::QoderRegion::Global && looks_cn {
-                    return Err(format!(
-                        "国际版的主程序叫 `Qoder.exe`，选中的是 {file} —— 看起来是国内版"
-                    ));
-                }
                 clean.insert(region.as_str().to_string(), v);
             }
             next.qoder_exe = clean;
@@ -1653,9 +1660,22 @@ pub async fn workbuddy_exe_from_running() -> Result<Value, String> {
             let Some(exe) = wb_switch_core::modules::process_list::exe_path_of_pid(p.pid) else {
                 continue;
             };
-            if exe.is_file() {
-                return Ok(json!({ "ok": true, "path": exe.to_string_lossy() }));
+            if !exe.is_file() {
+                continue;
             }
+            // 5.12+ 的真实进程在版本化目录（…\versions\<版本>\WorkBuddy-app.exe）里，
+            // 升级即失效；归一回安装根的 WorkBuddy.exe 启动器（官方入口，永远在）。
+            let root = exe
+                .parent()
+                .and_then(|v| v.parent()) // versions
+                .and_then(|r| r.parent()); // 安装根
+            if let Some(root) = root {
+                let launcher = root.join("WorkBuddy.exe");
+                if launcher.is_file() {
+                    return Ok(json!({ "ok": true, "path": launcher.to_string_lossy() }));
+                }
+            }
+            return Ok(json!({ "ok": true, "path": exe.to_string_lossy() }));
         }
         Err(
             "WorkBuddy 现在没有在运行。请先打开它，或直接粘贴它的主程序路径（右键桌面快捷方式 → 打开文件所在位置）。"
@@ -1667,18 +1687,14 @@ pub async fn workbuddy_exe_from_running() -> Result<Value, String> {
 
 /// 取「正在运行的 Qoder」的主程序路径（设置页的「用运行中的」）。
 ///
-/// ⚠️ 只认**本区域**的进程名：国内 `Qoder CN.exe`、国际 `Qoder.exe`。
-/// 两个版本可以同时开着，拿另一个版本的路径填进来会让切换去启动错的客户端。
+/// ⚠️ 只认**本区域**的进程名：国内 `Qoder CN.exe`（国际版已下线）。
 #[tauri::command]
 pub async fn qoder_exe_from_running(region: String) -> Result<Value, String> {
-    let r = qoder_realm::QoderRegion::parse(&region).ok_or("未知区域（只支持 cn / global）")?;
+    let r = qoder_realm::QoderRegion::parse(&region).ok_or("未知区域（只支持 cn）")?;
     off_main(move || {
         let want: Vec<String> = match r {
             qoder_realm::QoderRegion::Cn => {
                 vec!["Qoder CN.exe".to_string(), "Qoder CN Launcher.exe".to_string()]
-            }
-            qoder_realm::QoderRegion::Global => {
-                vec!["Qoder.exe".to_string(), "Qoder Launcher.exe".to_string()]
             }
         };
         for p in wb_switch_core::modules::process_list::find_by_names_ex(&want) {
@@ -3186,10 +3202,20 @@ pub async fn app_overview_cached() -> Value {
 
 /// 把前端并行扫出的可回收空间并进总览缓存，下次首屏连这块也是热的。
 #[tauri::command]
-pub async fn app_overview_save_reclaim(trae_bytes: Option<u64>, wb_bytes: Option<u64>) -> Value {
-    off_main(move || app_overview::save_reclaim(trae_bytes.unwrap_or(0), wb_bytes.unwrap_or(0)))
-        .await
-        .unwrap_or(Value::Null)
+pub async fn app_overview_save_reclaim(
+    trae_bytes: Option<u64>,
+    wb_bytes: Option<u64>,
+    qoder_bytes: Option<u64>,
+) -> Value {
+    off_main(move || {
+        app_overview::save_reclaim(
+            trae_bytes.unwrap_or(0),
+            wb_bytes.unwrap_or(0),
+            qoder_bytes.unwrap_or(0),
+        )
+    })
+    .await
+    .unwrap_or(Value::Null)
 }
 
 // ---------------------------------------------------------------------------
@@ -3252,10 +3278,7 @@ pub async fn credits_sample_once() -> Value {
         ));
     }
     // Qoder：没有「批量刷新」命令，逐账号只读查一次额度（失败不影响其它账号）。
-    for region in [
-        wb_switch_core::modules::qoder_realm::QoderRegion::Cn,
-        wb_switch_core::modules::qoder_realm::QoderRegion::Global,
-    ] {
+    for region in [wb_switch_core::modules::qoder_realm::QoderRegion::Cn] {
         let Ok(accounts) = wb_switch_core::modules::qoder_accounts::list(region) else {
             continue;
         };
@@ -3496,7 +3519,24 @@ pub async fn gateway_status() -> Result<Value, String> {
 /// 账号池：三产品摊平，最紧迫的排前面。
 #[tauri::command]
 pub async fn gateway_pool() -> Result<Value, String> {
+    // 池子页打开时顺手补三家的积分到期数据（后台，不阻塞本次返回）。
+    // 没有这一步，「最早过期」排序在缓存缺失时会静默退化成旧值/登录态时间。
+    let _ = wb_switch_core::modules::workbuddy_credits::spawn_auto_refresh_if_stale();
+    let _ = wb_switch_core::modules::trae_credits::spawn_auto_refresh_if_stale();
+    let _ = wb_switch_core::modules::qoder_api::spawn_auto_refresh_if_stale();
     Ok(json!(gateway_pool::snapshot()))
+}
+
+/// 实时日志窗口：取核心层控制台日志环形缓冲里 `since` 之后的新行。
+///
+/// 增量协议：前端记住返回的 `next`，下一轮带着来 —— 一秒一轮、每轮通常 0～几行。
+/// 首次传 0/None 拿回缓冲里现有的全部（最多 800 行，即最近的历史）。
+#[tauri::command]
+pub async fn gateway_console_logs(
+    since: Option<u64>,
+) -> Result<Value, String> {
+    let (lines, next) = wb_switch_core::modules::console_log::since(since.unwrap_or(0));
+    Ok(json!({ "lines": lines, "next": next }))
 }
 
 /// 账号优先级顺序（用户在账号池里拖出来的）。
@@ -3741,10 +3781,10 @@ pub async fn gateway_models_save(map: Value) -> Result<(), String> {
 
 
 // ---------------------------------------------------------------------------
-// Qoder 账号（国内 / 国际两套账号库）
+// Qoder 账号（国内版；国际版已下线，2026-12-07 用户要求）
 // ---------------------------------------------------------------------------
 
-/// 两个区域的静态信息（端口无关，只给界面用）。
+/// 区域静态信息（端口无关，只给界面用）。国际版已下线，只返回国内版。
 #[tauri::command]
 pub async fn qoder_regions() -> Result<Value, String> {
     Ok(json!([
@@ -3754,16 +3794,10 @@ pub async fn qoder_regions() -> Result<Value, String> {
             "domain": qoder_realm::realm_spec(qoder_realm::QoderRegion::Cn).domain,
             "cli_dir": qoder_realm::realm_spec(qoder_realm::QoderRegion::Cn).cli_home_dir,
         },
-        {
-            "region": "global",
-            "label": qoder_realm::QoderRegion::Global.display_name(),
-            "domain": qoder_realm::realm_spec(qoder_realm::QoderRegion::Global).domain,
-            "cli_dir": qoder_realm::realm_spec(qoder_realm::QoderRegion::Global).cli_home_dir,
-        },
     ]))
 }
 
-/// 列出账号（默认两个区域都列）。
+/// 列出账号（国际版已下线，只有国内版）。
 ///
 /// 额外补两个**只读**字段（都来自客户端自己写的东西，不解密就不猜）：
 /// - `isCurrent`：桌面端登录态里的 `user.id` 与本条 uid 相同（解不开时整列为 false）；
@@ -3775,15 +3809,12 @@ pub async fn qoder_accounts_list(region: Option<String>) -> Result<Value, String
         None => qoder_accounts::list_all()?,
     };
     let cn_cur = qoder_auth_dat::current_desktop_uid(qoder_realm::QoderRegion::Cn);
-    let gl_cur = qoder_auth_dat::current_desktop_uid(qoder_realm::QoderRegion::Global);
     let cn_st = qoder_auth_dat::app_status(qoder_realm::QoderRegion::Cn);
-    let gl_st = qoder_auth_dat::app_status(qoder_realm::QoderRegion::Global);
 
     let mut out: Vec<Value> = Vec::with_capacity(list.len());
     for a in list {
         let (cur, st) = match a.region {
             qoder_realm::QoderRegion::Cn => (&cn_cur, &cn_st),
-            qoder_realm::QoderRegion::Global => (&gl_cur, &gl_st),
         };
         let mut v = serde_json::to_value(&a).map_err(|e| e.to_string())?;
         v["isCurrent"] = json!(cur.as_deref() == Some(a.uid.as_str()));
@@ -4127,18 +4158,16 @@ pub async fn qoder_account_switch(region: String, id: String) -> Result<Value, S
 }
 
 
-/// 从本机 Qoder 客户端导入登录态 —— **自动识别两个版本**。
+/// 从本机 Qoder 客户端导入登录态（国际版已下线，只扫国内版）。
 ///
-/// 本机可能同时装着国内版与国际版（`%APPDATA%\com.qodercn.app.stable` /
-/// `%APPDATA%\com.qoder.app.stable`）。这里**各扫各的、各写各的库**：
-/// 国际版账号只会进 `accounts.global.json`，不会污染国内版库。
+/// 国内版目录是 `%APPDATA%\com.qodercn.app.stable`，导入进 `accounts.cn.json`。
 ///
 /// 导入后立刻逐个校验（能查通或续期成功才算可用），失效的标 `disabled` 并进 `failed`。
 #[tauri::command]
 pub async fn qoder_import_local() -> Result<Value, String> {
     let mut out = serde_json::Map::new();
 
-    for r in [qoder_realm::QoderRegion::Cn, qoder_realm::QoderRegion::Global] {
+    for r in [qoder_realm::QoderRegion::Cn] {
         let key = r.as_str().to_string();
         let found = qoder_auth_dat::scan_local(r);
         if found.is_empty() {

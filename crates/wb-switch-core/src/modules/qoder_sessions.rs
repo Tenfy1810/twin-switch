@@ -13,7 +13,7 @@
 //! 三条纪律：
 //!
 //! 1. **只读**：`mode=ro` 打开，绝不写客户端库（那边退出时会整体回写）。
-//! 2. **两个版本各读各的库**：国内版 `com.qodercn.app.stable`、国际版 `com.qoder.app.stable`。
+//! 2. **只读国内版的库**：`com.qodercn.app.stable`（国际版已下线）。
 //! 3. 读不到就如实报错（客户端在跑时 WAL 可能还没落盘），**不编空列表充数**。
 
 use std::path::{Path, PathBuf};
@@ -28,7 +28,6 @@ pub fn db_path(region: QoderRegion) -> Option<PathBuf> {
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from)?;
     let dir = match region {
         QoderRegion::Cn => "com.qodercn.app.stable",
-        QoderRegion::Global => "com.qoder.app.stable",
     };
     let p = roaming.join(dir).join("main.sqlite");
     p.is_file().then_some(p)
@@ -417,7 +416,6 @@ fn log_line(msg: &str) {
 pub fn client_running(region: QoderRegion) -> bool {
     let names: &[&str] = match region {
         QoderRegion::Cn => &["Qoder CN.exe", "Qoder CN Launcher.exe"],
-        QoderRegion::Global => &["Qoder.exe", "Qoder Launcher.exe"],
     };
     crate::modules::qoder_auth_dat::client_processes()
         .iter()
@@ -1038,10 +1036,10 @@ fn ensure_closed_and_backup(region: QoderRegion) -> Result<PathBuf, String> {
     backup_db(region)
 }
 
-/// 两个版本各有多少会话（界面上的计数用）。
+/// 会话数（界面上的计数用）。国际版已下线（2026-12-07 用户要求），只数国内版。
 pub fn counts() -> Value {
     let mut out = serde_json::Map::new();
-    for r in [QoderRegion::Cn, QoderRegion::Global] {
+    for r in [QoderRegion::Cn] {
         let n = list(r, true).map(|v| v.len()).unwrap_or(0);
         out.insert(r.as_str().to_string(), serde_json::json!(n));
     }
@@ -1058,7 +1056,7 @@ mod tests {
     #[test]
     #[ignore]
     fn qoder_search_probe_reads_real_content() {
-        for region in [QoderRegion::Cn, QoderRegion::Global] {
+        for region in [QoderRegion::Cn] {
             let v = match search_messages(region, "你好", 10) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1085,7 +1083,7 @@ mod tests {
     #[test]
     fn missing_db_is_reported_not_empty() {
         // 正常情况下本机有库；这里只验证「路径找不到时」的分支不 panic。
-        for r in [QoderRegion::Cn, QoderRegion::Global] {
+        for r in [QoderRegion::Cn] {
             if db_path(r).is_none() {
                 let err = list(r, false).unwrap_err();
                 assert!(err.contains("没有"), "{err}");
@@ -1094,13 +1092,9 @@ mod tests {
     }
 
     #[test]
-    fn paths_point_at_each_versions_own_db() {
-        let cn = db_path(QoderRegion::Cn);
-        let gl = db_path(QoderRegion::Global);
-        if let (Some(a), Some(b)) = (cn, gl) {
-            assert_ne!(a, b, "两个版本必须各读各的库");
+    fn cn_path_points_at_its_own_db() {
+        if let Some(a) = db_path(QoderRegion::Cn) {
             assert!(a.to_string_lossy().contains("com.qodercn"));
-            assert!(b.to_string_lossy().contains("com.qoder.app"));
         }
     }
 }
@@ -1115,7 +1109,7 @@ mod delete_probe {
     #[test]
     #[ignore]
     fn probe_delete_really_removes() {
-        let region = QoderRegion::Global;
+        let region = QoderRegion::Cn;
         let id = format!("twinswitch-delete-probe-{}", uuid::Uuid::new_v4());
         {
             let conn = open_rw(region).expect("打开可写库");
@@ -1126,12 +1120,12 @@ mod delete_probe {
                 rusqlite::params![id, "TwinSwitch 删除自检（可忽略）", "D:/tmp", now],
             )
             .expect("插入假会话");
-            eprintln!("[probe] 已插入假会话 {id}");
+            crate::logc!("[probe] 已插入假会话 {id}");
         }
 
         match super::remove(region, &id) {
-            Ok(v) => eprintln!("[probe] remove 返回：{}", serde_json::to_string(&v).unwrap()),
-            Err(e) => eprintln!("[probe] remove 失败：{e}"),
+            Ok(v) => crate::logc!("[probe] remove 返回：{}", serde_json::to_string(&v).unwrap()),
+            Err(e) => crate::logc!("[probe] remove 失败：{e}"),
         }
 
         // 用**只读连接**复查（不复用写入连接，避免缓存误导）。
@@ -1143,7 +1137,7 @@ mod delete_probe {
                 |r| r.get(0),
             )
             .unwrap_or(-1);
-        eprintln!("[probe] 复查：库里剩 {left} 条（0 = 真删掉）");
+        crate::logc!("[probe] 复查：库里剩 {left} 条（0 = 真删掉）");
 
         // 清理残留（如果 remove 失败，别把假数据留给用户）。
         if left > 0 {
@@ -1152,7 +1146,7 @@ mod delete_probe {
                     "delete from chat_sessions where session_id = ?1",
                     rusqlite::params![id],
                 );
-                eprintln!("[probe] 已清理残留假会话");
+                crate::logc!("[probe] 已清理残留假会话");
             }
         }
     }

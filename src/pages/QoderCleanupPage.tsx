@@ -251,8 +251,7 @@ export default function QoderCleanupPage() {
                       <>，其中推荐清理 {scan.totals.recommendedCount} 项</>
                     ) : null}
                     <span className="mt-1 block font-mono text-[11px] text-muted-foreground/70">
-                      国内版 {scan.sides.find((s) => s.region === "cn")?.dataRoot ?? "未安装"} · 国际版{" "}
-                      {scan.sides.find((s) => s.region === "global")?.dataRoot ?? "未安装"}
+                      国内版 {scan.sides.find((s) => s.region === "cn")?.dataRoot ?? "未安装"}
                     </span>
                   </>
                 ) : (

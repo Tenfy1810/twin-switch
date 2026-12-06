@@ -49,7 +49,7 @@ fn main() {
     }
 
     println!("\n=== 正在运行的客户端（按进程取真实路径） ===");
-    for key in ["trae-cn", "solo-cn", "trae-intl", "solo-intl"] {
+    for key in ["trae-cn", "solo-cn"] {
         match trae_discover::exe_from_running_lenient(key) {
             Some(p) => println!("{key:<10} {}", p.display()),
             None => println!("{key:<10} 没有在运行"),

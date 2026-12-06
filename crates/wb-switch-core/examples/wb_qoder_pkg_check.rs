@@ -11,7 +11,7 @@ use wb_switch_core::modules::qoder_tools;
 
 fn main() {
     // ① 导出：包里有没有 machine 段
-    match qoder_tools::export(QoderRegion::Global) {
+    match qoder_tools::export(QoderRegion::Cn) {
         Ok(v) => {
             let text = v.get("json").and_then(|x| x.as_str()).unwrap_or("");
             let pkg: serde_json::Value = serde_json::from_str(text).unwrap_or(json!({}));
@@ -40,7 +40,7 @@ fn main() {
                 first.get("cosyMachineType").is_some()
             );
         }
-        Err(e) => println!("导出失败（本机可能没有国际版账号）：{e}"),
+        Err(e) => println!("导出失败（本机可能没有国内版账号）：{e}"),
     }
 
     // ② 导入：在临时家目录里验证机器身份落地
@@ -49,11 +49,11 @@ fn main() {
     std::fs::create_dir_all(&tmp).expect("建临时目录失败");
     std::env::set_var("TWIN_SWITCH_HOME", &tmp);
 
-    let domain = wb_switch_core::modules::qoder_realm::realm_spec(QoderRegion::Global).domain;
+    let domain = wb_switch_core::modules::qoder_realm::realm_spec(QoderRegion::Cn).domain;
     let pkg = json!({
         "format": qoder_tools::PKG_FORMAT,
         "version": qoder_tools::PKG_VERSION,
-        "region": "global",
+        "region": "cn",
         "machine": {
             "format": "twinswitch.qoder-machine",
             "version": 1,
@@ -71,7 +71,7 @@ fn main() {
     })
     .to_string();
 
-    match qoder_tools::import_apply(QoderRegion::Global, &pkg, None) {
+    match qoder_tools::import_apply(QoderRegion::Cn, &pkg, None) {
         Ok(v) => println!(
             "导入：imported={:?} machine={}",
             v.get("imported"),

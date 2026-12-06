@@ -1525,7 +1525,7 @@ mod manual_token_tests {
 
         let saved = add_manual_token(&access, Some(&refresh), Some("www.codebuddy.cn"), Some("自检"))
             .expect("添加应成功");
-        eprintln!(
+        crate::logc!(
             "[probe] 已添加 uid={:?} nickname={:?} expiresAt={:?} refreshExpiresAt={:?}",
             saved.get("uid"),
             saved.get("nickname"),
@@ -1536,9 +1536,9 @@ mod manual_token_tests {
         let before = load_accounts().len();
         let _ = add_manual_token(&access, Some(&refresh), None, None).expect("重复添加应更新");
         let after = load_accounts().len();
-        eprintln!("[probe] 重复添加前后账号数：{before} → {after}（应相等）");
+        crate::logc!("[probe] 重复添加前后账号数：{before} → {after}（应相等）");
 
         delete_account(&account_id(&saved)).expect("清理失败");
-        eprintln!("[probe] 已清理（账号数 {}）", load_accounts().len());
+        crate::logc!("[probe] 已清理（账号数 {}）", load_accounts().len());
     }
 }

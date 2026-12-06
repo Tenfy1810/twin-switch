@@ -1,23 +1,7 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { defaultTargetClient, targetClientOptions } from "@/lib/trae-import-target";
-import { INTL_GATE } from "@/lib/trae-client-list";
 import type { TraeInstalledClient } from "@/lib/trae-types";
-
-/** 每个用例后恢复出厂态（国际版不开放），免得互相污染。 */
-afterEach(() => {
-  INTL_GATE.enabled = false;
-});
-
-/** 临时把国际版放出来（验证「解开后落到 trae-intl」这条护栏）。 */
-function withIntl<T>(fn: () => T): T {
-  INTL_GATE.enabled = true;
-  try {
-    return fn();
-  } finally {
-    INTL_GATE.enabled = false;
-  }
-}
 
 /** 造一个客户端；只写关心的字段，其余按「能跑」的常态补齐。 */
 function client(
@@ -61,6 +45,11 @@ describe("targetClientOptions", () => {
     delete (legacy as { runnable?: boolean }).runnable;
     expect(targetClientOptions([legacy]).map((c) => c.key)).toEqual(["trae-cn"]);
   });
+
+  test("国际版已下线 ⇒ 一律不列", () => {
+    const hostIntl = client("trae-intl");
+    expect(targetClientOptions([hostIntl, hostCn]).map((c) => c.key)).toEqual(["trae-cn"]);
+  });
 });
 
 describe("defaultTargetClient", () => {
@@ -69,7 +58,7 @@ describe("defaultTargetClient", () => {
   });
 
   test("源已并入别人 ⇒ 落到承载方，不能落回源自己", () => {
-    // 这条就是本次修复的核心：SOLO 的使用分最高、旧逻辑必然选它，
+    // 这条就是当年修复的核心：SOLO 的使用分最高、旧逻辑必然选它，
     // 于是「导入」会把会话写进一个客户端永远不读的库。
     expect(defaultTargetClient("solo-cn", [mergedSolo, hostCn])).toBe("trae-cn");
   });
@@ -79,28 +68,16 @@ describe("defaultTargetClient", () => {
     expect(defaultTargetClient("solo-cn", [orphan, hostCn])).toBe("trae-cn");
   });
 
-  test("国际版源 + 国际版被藏起来 ⇒ null，绝不落回国内版库", () => {
+  test("国际版源（旧数据）⇒ null，绝不落回国内版库", () => {
     const mergedIntl = client("solo-intl", {
       installed: false,
       runnable: false,
       merged_into: "trae-intl",
     });
     const hostIntl = client("trae-intl");
-    // 国际版本轮不开放（`INTL_GATE`）⇒ 承载方也不在候选里；
+    // 国际版已下线（2026-12-07 用户要求）⇒ 候选里只有国内版；
     // 此时**宁可没有目标**，也不能把国际版会话写进国内版库（跨产品线，客户端读不到）。
     expect(defaultTargetClient("solo-intl", [mergedIntl, hostIntl, hostCn])).toBeNull();
-  });
-
-  test("国际版 SOLO 走同一条路：解开国际版后落到国际版 Trae，不落回国内版", () => {
-    const mergedIntl = client("solo-intl", {
-      installed: false,
-      runnable: false,
-      merged_into: "trae-intl",
-    });
-    const hostIntl = client("trae-intl");
-    // 承载方必须**是它自己那条线的**（trae-intl），落到 trae-cn 就是把国际版会话写进国内版库。
-    const picked = withIntl(() => defaultTargetClient("solo-intl", [mergedIntl, hostIntl, hostCn]));
-    expect(picked).toBe("trae-intl");
   });
 
   test("一个能用的都没有 ⇒ null（界面按「没有目标」处理）", () => {

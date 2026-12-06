@@ -5,7 +5,6 @@ import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { GatewayTabs } from "@/components/gateway-tabs";
 import { PillTabs } from "@/components/pill-tabs";
 import { PriorityOrderDialog } from "@/components/priority-order-dialog";
 
@@ -51,6 +50,8 @@ type PoolEntry = {
   label: string;
   remaining: number | null;
   expires_at: number | null;
+  /** `expires_at` 的来源（后端 `PoolEntry.expiry_source`）：credits=积分包；token=退回登录态；unknown=未知。 */
+  expiry_source: "credits" | "token" | "unknown";
   usable: boolean;
   reason: string | null;
   /** 冷却原因类别（auth_dead / transient / balance_exhausted / rate_limited）。 */
@@ -248,7 +249,6 @@ const SCOPE_LABEL: Record<string, string> = {
   "wb-cn": "WorkBuddy 国内",
   "wb-global": "WorkBuddy 国际",
   "qoder-cn": "Qoder 国内",
-  "qoder-global": "Qoder 国际",
 };
 const SCOPE_SHORT: Record<string, string> = {
   "trae-cn": "Trae",
@@ -256,7 +256,6 @@ const SCOPE_SHORT: Record<string, string> = {
   "wb-cn": "WB",
   "wb-global": "WB 国际",
   "qoder-cn": "Qoder",
-  "qoder-global": "Qoder 国际",
 };
 const SCOPE_ALIAS: Record<string, string> = {
   "trae-cn": "trae",
@@ -264,13 +263,12 @@ const SCOPE_ALIAS: Record<string, string> = {
   "wb-cn": "wb",
   "wb-global": "wb-g",
   "qoder-cn": "qoder",
-  "qoder-global": "qoder-g",
 };
 
-/// 专有板块的标题（板块 key 是**产品级**：Qoder 两个区域并成一框）。
+/// 专有板块的标题（板块 key 是**产品级**：Qoder 只剩国内版一框）。
 const OWN_LABEL: Record<string, string> = { qoder: "Qoder" };
 
-/// 作用域 → 产品（`qoder-global` → `qoder`）。
+/// 作用域 → 产品（`qoder-cn` → `qoder`）。
 const productOfScope = (scope: string) => scope.split("-")[0];
 
 /// 「通用模型」框头的筛选/默认来源选项：按**产品**筛，不按区域 ——
@@ -284,7 +282,7 @@ const FILTER_PRODUCTS: { key: string; label: string }[] = [
 /**
  * 手动添加模型时可选的作用域（= 后端 `models.json` 的键）。
  *
- * 必须与 `gateway_pool::scope_alias()` 认的那 6 个一致：写错就等于登记了一个
+ * 必须与 `gateway_pool::scope_alias()` 认的那 5 个一致：写错就等于登记了一个
  * 永远不会被选中的模型（请求时反查不到作用域）。
  */
 const SCOPES: { key: string; label: string }[] = [
@@ -293,7 +291,6 @@ const SCOPES: { key: string; label: string }[] = [
   { key: "wb-cn", label: "WorkBuddy 国内（wb-cn）" },
   { key: "wb-global", label: "WorkBuddy 国际（wb-global）" },
   { key: "qoder-cn", label: "Qoder 国内（qoder-cn）" },
-  { key: "qoder-global", label: "Qoder 国际（qoder-global）" },
 ];
 
 /// 模型名归一化指纹（与后端 `gateway_pool::normalize_model_key` **同一条规则**）。
@@ -724,7 +721,7 @@ export default function GatewayPage() {
       if (new Set(scopes.map(productOf)).size >= 2) {
         shared.push(row);
       } else {
-        // 同一产品：按板块归并（Qoder 国内+国际并成一框，同名模型只出现一行）。
+        // 同一产品：按板块归并（Qoder 只剩国内版一框，同名模型只出现一行）。
         // `groups` 已经按公开名指纹合并过，所以这里 push 一次就够了，不会重复。
         (own[boardOf(scopes[0])] ??= []).push(row);
       }
@@ -1056,10 +1053,9 @@ export default function GatewayPage() {
           工具。默认只监听本机；打开下面「局域网共享」后，同网段设备（NAS、另一台电脑）也能用。
         </p>
 
-        {/* 一级：积分共享 / 实时监控；二级：本页的四个分区。
-            一级永远在最左 —— 二级只在积分共享页出现，它消失时不能推动一级（用户 2026-11-04 报过错位）。 */}
+        {/* 二级：本页的四个分区（积分共享/网关监控的一级切换已上移到侧栏菜单，
+            所以这里只剩二级 pill —— 它单独一行，不再与一级并排）。 */}
         <div className="flex flex-wrap items-center gap-2">
-          <GatewayTabs />
           <PillTabs items={SUB_TABS} value={tab} onChange={setTab} ariaLabel="积分共享分区" />
         </div>
       </header>
@@ -1779,7 +1775,19 @@ export default function GatewayPage() {
                                   Math.round(r.remaining)
                                 )}
                               </td>
-                              <td className="px-3 py-2">{fmtExpiry(r.expires_at)}</td>
+                              <td className="px-3 py-2">
+                                {fmtExpiry(r.expires_at)}
+                                {r.expiry_source === "token" && (
+                                  /* 退回「登录态到期」= 积分到期还没查到，排序会失真，
+                                     必须让用户看出来（2026-12-06「怎么也轮不到 WB」的根因之一）。 */
+                                  <span
+                                    className="ml-1 cursor-help rounded bg-amber-500/10 px-1 align-middle text-[10px] text-amber-600"
+                                    title="积分到期时间还没查到，这条先按「登录态到期」参与排序 —— 可能与真实积分过期顺序不一致。去 WorkBuddy 账号页点「查额度」补数据；网关也会在后台自动补。"
+                                  >
+                                    按登录态
+                                  </span>
+                                )}
+                              </td>
                               <td className="px-3 py-2">
                                 {r.cooldown_until && r.cooldown_until > Date.now() ? (
                                   /* 整号冷却：上游明确拒绝了这个账号（凭据死 / 传输炸）。
@@ -2131,8 +2139,8 @@ export default function GatewayPage() {
                   </p>
                 )}
                 {visibleShared.map(({ key, name, display, scopes }) => {
-                  // 筛选的是**产品**，前缀要落到真正提供它的具体作用域（`qoder` 可能
-                  // 只有国际版有），否则前缀会把请求指到一个没有这个模型的作用域。
+                  // 筛选的是**产品**，前缀要落到真正提供它的具体作用域，否则前缀会把请求
+                  // 指到一个没有这个模型的作用域。
                   const useScope =
                     copyScope && scopes.find((sc) => productOfScope(sc) === copyScope)
                       ? scopes.find((sc) => productOfScope(sc) === copyScope)!

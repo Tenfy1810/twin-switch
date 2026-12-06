@@ -191,8 +191,7 @@ fn unique_client_keys(keys: &[&str]) -> Vec<&'static str> {
         let owned: &'static str = match *k {
             "trae-cn" => "trae-cn",
             "solo-cn" => "solo-cn",
-            "trae-intl" => "trae-intl",
-            "solo-intl" => "solo-intl",
+            // 国际版已下线（2026-12-07）：旧载荷里的 intl key 一律跳过。
             _ => continue,
         };
         if !out.contains(&owned) {

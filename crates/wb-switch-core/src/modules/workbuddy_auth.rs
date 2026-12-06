@@ -45,7 +45,11 @@ const AUTH_DIR_REL: &str = if cfg!(target_os = "windows") {
 pub const DATA_ROOT_NAME: &str = ".workbuddy";
 
 /// Windows 进程映像名（精确匹配，忽略 `.exe` 与大小写）。
-pub const WINDOWS_IMAGE_NAMES: [&str; 1] = ["WorkBuddy"];
+///
+/// ⚠️ 5.12+ 客户端改成了**版本化目录**结构：安装根的 `WorkBuddy.exe` 只是启动器，
+/// 真正跑起来的进程是 `versions\<版本>\WorkBuddy-app.exe`（2026-12-07 实测 5.12.3）。
+/// 运行态识别 / 结束进程 / 取运行路径必须两个名字都认，否则新版客户端永远「已退出」。
+pub const WINDOWS_IMAGE_NAMES: [&str; 2] = ["WorkBuddy", "WorkBuddy-app"];
 
 /// 国内版 API 基址（OAuth 与刷新用）。
 pub const API_ENDPOINT: &str = "https://www.codebuddy.cn";

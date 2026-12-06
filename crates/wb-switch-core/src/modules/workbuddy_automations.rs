@@ -966,35 +966,35 @@ mod tests {
     #[ignore]
     fn probe_sync_roundtrip() {
         let Some(from) = crate::modules::workbuddy_auth::current_uid() else {
-            eprintln!("[probe] 没有当前登录账号，跳过");
+            crate::logc!("[probe] 没有当前登录账号，跳过");
             return;
         };
         let to = format!("twinswitch-sync-probe-{}", uuid::Uuid::new_v4());
         match sync_owner(&from, &to) {
-            Ok(v) => eprintln!(
+            Ok(v) => crate::logc!(
                 "[probe] 第一次同步 copied={:?} skipped={:?}",
                 v.get("copied"), v.get("skippedNames")
             ),
             Err(e) => {
-                eprintln!("[probe] 同步失败：{e}");
+                crate::logc!("[probe] 同步失败：{e}");
                 return;
             }
         }
         match sync_owner(&from, &to) {
-            Ok(v) => eprintln!(
+            Ok(v) => crate::logc!(
                 "[probe] 第二次同步（应全部 skipped）copied={:?} skipped={:?}",
                 v.get("copied"), v.get("skippedNames")
             ),
-            Err(e) => eprintln!("[probe] 第二次同步失败：{e}"),
+            Err(e) => crate::logc!("[probe] 第二次同步失败：{e}"),
         }
-        eprintln!("[probe] 目标账号下任务数 = {:?}", list_for(&to).map(|v| v.len()));
+        crate::logc!("[probe] 目标账号下任务数 = {:?}", list_for(&to).map(|v| v.len()));
         // 清理假账号的行
         if let Some(path) = db_path() {
             if let Ok(conn) = open_rw(&path) {
                 let n = conn
                     .execute("delete from automations where owner_user_id = ?1", params![to])
                     .unwrap_or(0);
-                eprintln!("[probe] 已清理 {n} 行");
+                crate::logc!("[probe] 已清理 {n} 行");
             }
         }
     }
@@ -1160,15 +1160,15 @@ mod tests {
     #[ignore]
     fn probe_list_current_owner() {
         let Some(uid) = crate::modules::workbuddy_auth::current_uid() else {
-            eprintln!("[probe] 没有当前登录账号");
+            crate::logc!("[probe] 没有当前登录账号");
             return;
         };
-        eprintln!("[probe] 当前 uid = {uid}");
+        crate::logc!("[probe] 当前 uid = {uid}");
         match list_for(&uid) {
             Ok(list) => {
-                eprintln!("[probe] 定时任务 {} 条：", list.len());
+                crate::logc!("[probe] 定时任务 {} 条：", list.len());
                 for t in list {
-                    eprintln!(
+                    crate::logc!(
                         "  - {} | {} | {}",
                         t.get("name").and_then(Value::as_str).unwrap_or(""),
                         t.get("status").and_then(Value::as_str).unwrap_or(""),
@@ -1176,7 +1176,7 @@ mod tests {
                     );
                 }
             }
-            Err(e) => eprintln!("[probe] 失败：{e}"),
+            Err(e) => crate::logc!("[probe] 失败：{e}"),
         }
     }
 

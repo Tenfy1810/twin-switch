@@ -22,7 +22,7 @@ fn mask(s: &str) -> String {
 
 fn main() {
     println!("=== Qoder 设备身份自检 ===");
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    for region in [QoderRegion::Cn] {
         let name = region.as_str();
         println!("\n--- {name} ---");
         match qoder_umid::locate(region) {
@@ -68,5 +68,5 @@ fn main() {
     let st = qoder_machine::status();
     println!("ready = {}", st["ready"]);
     println!("source = {}", st["source"]);
-    println!("cosy-version 将发送 = {}", qoder_machine::cosy_version(QoderRegion::Global));
+    println!("cosy-version 将发送 = {}", qoder_machine::cosy_version(QoderRegion::Cn));
 }

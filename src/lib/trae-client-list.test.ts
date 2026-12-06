@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
-  INTL_GATE,
   firstSelectableKey,
   isIntlClient,
   isSelectableClient,
@@ -10,28 +9,12 @@ import {
   type SelectableClientLike,
 } from "./trae-client-list";
 
-/** 每个用例后把临时开关恢复成**出厂态**（关），免得互相污染。 */
-afterEach(() => {
-  INTL_GATE.enabled = false;
-});
-
-/** 临时把国际版放出来（用于验证「不连坐 / 未安装也出现」这类与开关无关的判据）。 */
-function withIntl<T>(fn: () => T): T {
-  INTL_GATE.enabled = true;
-  try {
-    return fn();
-  } finally {
-    INTL_GATE.enabled = false;
-  }
-}
-
 /**
  * 真机形态（2026-10 官方把 TRAE SOLO 并进 Trae 之后）：
  * SOLO **数据目录还在**（`installed = true`）但**没有自己的程序**（`runnable = false`），
  * Trae 一切正常。用这组当基准，别用臆造的形态。
  *
  * ⚠️ 合并是**两条线同时**发生的：国内版 `solo-cn → trae-cn`，国际版 `solo-intl → trae-intl`。
- *    只摘国内版会出现「同一件事只做了一半」—— 用户看到的就是国际版 SOLO 还挂在标签条上。
  */
 const soloMerged = {
   key: "solo-cn",
@@ -55,7 +38,7 @@ const soloIntlMerged = {
   merged_into: "trae-intl",
 } satisfies SelectableClientLike;
 
-/** 国际版 Trae：没装（置灰）但**没被并入**，不属于该摘的对象。 */
+/** 国际版 Trae：没装（置灰）但**没被并入** —— 国际版已下线，照样不画。 */
 const hostIntl = {
   key: "trae-intl",
   installed: false,
@@ -76,15 +59,8 @@ describe("isSelectableClient", () => {
     expect(isSelectableClient(soloMerged)).toBe(false);
   });
 
-  it("国际版 SOLO 走同一条判据（合并是两条线，别只摘国内版）", () => {
-    expect(isSelectableClient(soloIntlMerged)).toBe(false);
-    // 数据目录还在、只是没程序的那种同样摘掉。
-    expect(isSelectableClient({ ...soloIntlMerged, installed: true })).toBe(false);
-  });
-
-  it("国际版 Trae 只是「没装」，不是「已并入」⇒ 不连坐", () => {
-    // 用「国际版放出来」的状态测：否则测到的是临时开关，而不是「并入了没有」这条判据。
-    expect(withIntl(() => isSelectableClient(hostIntl))).toBe(true);
+  it("国际版 Trae 只是「没装」，不是「已并入」⇒ 判据本身不摘它（摘它的是下线规则）", () => {
+    expect(isSelectableClient({ key: "trae-cn", installed: false })).toBe(true);
   });
 
   it("已并入但本机还装着它自己的程序 ⇒ 仍然能选（老机器，别砍功能）", () => {
@@ -98,7 +74,7 @@ describe("isSelectableClient", () => {
   });
 
   it("未安装且未并入 ⇒ 照旧出现（置灰是既有的约定）", () => {
-    expect(withIntl(() => isSelectableClient({ key: "trae-intl", installed: false }))).toBe(true);
+    expect(isSelectableClient({ key: "trae-cn", installed: false })).toBe(true);
   });
 
   it("总览结构的 camelCase 字段同样生效", () => {
@@ -125,18 +101,12 @@ describe("isSelectableClient", () => {
   });
 });
 
-describe("国际版临时开关（INTL_GATE）", () => {
-  it("关（出厂态）⇒ 国际版一律不画（不分装没装、也不管有没有并入）", () => {
-    INTL_GATE.enabled = false;
+describe("国际版下线（永久判据，2026-12-07 用户要求）", () => {
+  it("国际版一律不画（不分装没装、也不管有没有并入）", () => {
     expect(isSelectableClient(hostIntl)).toBe(false);
     expect(isSelectableClient({ ...hostIntl, installed: true, runnable: true })).toBe(false);
     expect(isSelectableClient({ key: "trae-intl", installed: true })).toBe(false);
-  });
-
-  it("开 ⇒ 国际版回到「只看装没装、并没并入」的老判据", () => {
-    INTL_GATE.enabled = true;
-    expect(isSelectableClient({ ...hostIntl, installed: true, runnable: true })).toBe(true);
-    // 国际版 SOLO 依旧被「已并入 + 跑不起来」摘掉 —— 开关不会把该摘的放回来。
+    // 国际版 SOLO：下线规则与「已并入 + 跑不起来」规则都摘它。
     expect(isSelectableClient({ ...soloIntlMerged, installed: true })).toBe(false);
   });
 
@@ -148,7 +118,6 @@ describe("国际版临时开关（INTL_GATE）", () => {
   });
 
   it("藏起来的是**界面**：后端 key 查得到（关联 / 账号并入源扫描还要用）", () => {
-    INTL_GATE.enabled = false;
     // 判据只是「不画」；`trae_list_clients` 仍返回这些 key，这里用 key 字符串本身兜住这条约定。
     expect(isSelectableClient({ key: "solo-intl", installed: true, merged_into: "trae-intl" })).toBe(
       false,
@@ -168,17 +137,10 @@ describe("selectableClients", () => {
     expect(list.map((c) => c.key)).toEqual(["solo-cn", "trae-cn"]);
   });
 
-  it("真机四客户端形态（后端排序后）⇒ 只剩 Trae CN（国际版本轮不开放）", () => {
+  it("真机四客户端形态（后端排序后）⇒ 只剩 Trae CN（国际版已下线）", () => {
     // 顺序复刻后端 `sort_with_order`：可运行的在前，其余按使用记忆/内置偏好。
     const list = selectableClients([hostCn, soloMerged, soloIntlMerged, hostIntl]);
     expect(list.map((c) => c.key)).toEqual(["trae-cn"]);
-  });
-
-  it("同一形态把国际版放出来 ⇒ 两个 IDE 都在，两条 SOLO 依旧不在", () => {
-    const list = withIntl(() =>
-      selectableClients([hostCn, soloMerged, soloIntlMerged, hostIntl]),
-    );
-    expect(list.map((c) => c.key)).toEqual(["trae-cn", "trae-intl"]);
   });
 });
 

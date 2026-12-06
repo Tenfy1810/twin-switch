@@ -116,7 +116,8 @@ const ROLE_META: Record<string, { label: string; className: string }> = {
 };
 
 export default function QoderSessionsPage() {
-  const [region, setRegion] = useState<"cn" | "global">("global");
+  // 国际版已下线（2026-12-07 用户要求）：固定读国内版库，不再提供版本切换。
+  const region = "cn" as const;
   const [rows, setRows] = useState<SessionRow[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -520,9 +521,8 @@ export default function QoderSessionsPage() {
             <div>
               <CardTitle className="text-lg">Qoder 会话记录</CardTitle>
               <p className="mt-1 text-xs text-muted-foreground">
-                只读客户端本地的 <span className="font-mono">main.sqlite</span>
-                （国内版 / 国际版各读各的库）。会话属于「当前登录账号」，没有按账号拆分的字段，
-                因此这里只按版本筛选。
+                只读客户端本地的 <span className="font-mono">main.sqlite</span>（国内版库）。
+                会话属于「当前登录账号」，没有按账号拆分的字段。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -586,14 +586,6 @@ export default function QoderSessionsPage() {
                 />
                 含归档
               </label>
-              <select
-                value={region}
-                onChange={(e) => setRegion(e.target.value as "cn" | "global")}
-                className="h-8 rounded-lg border bg-background px-2 text-xs outline-none focus:border-primary"
-              >
-                <option value="cn">国内版</option>
-                <option value="global">国际版</option>
-              </select>
               {/* 搜索：标题/空间/id 本地即时筛；≥2 字还会搜对话正文（防抖 400ms）。 */}
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -1176,18 +1168,15 @@ export default function QoderSessionsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* 会话包导入：目标不是「账号」而是**版本** —— Qoder 的会话没有账号归属字段，
-          每个版本各读各的库，所以这里把两个库当成两个落点。 */}
+      {/* 会话包导入：目标不是「账号」而是**版本** —— Qoder 的会话没有账号归属字段。
+          国际版已下线，落点只剩国内版一个库。 */}
       <ConfirmDialog spec={confirmExportAll} onClose={() => setConfirmExportAll(null)} />
 
       <SessionPackImportDialog
         open={packOpen}
         onOpenChange={setPackOpen}
         kind="qoder"
-        targets={[
-          { uid: "global", name: "Qoder 国际版", isCurrent: region === "global" },
-          { uid: "cn", name: "Qoder 国内版", isCurrent: region === "cn" },
-        ]}
+        targets={[{ uid: "cn", name: "Qoder 国内版", isCurrent: true }]}
         onImported={() => void load()}
       />
     </div>

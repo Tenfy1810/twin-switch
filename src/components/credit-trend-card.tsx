@@ -13,6 +13,7 @@ import {
   CartesianGrid,
   ComposedChart,
   Line,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -48,6 +49,8 @@ const C_NET = "#3b82f6"; // 净变化（蓝）
 
 type HistoryData = Awaited<ReturnType<typeof api.qoderCreditHistory>>;
 type DayRow = HistoryData["days"][number];
+/** 图表行：DayRow 加一根「支出负值」实体字段（0 轴下方的支出段用）。 */
+type TrendRow = DayRow & { expenseDown: number };
 
 /** 平台筛选：all = 三个平台一起算。 */
 const PLATFORMS: { value: api.CreditPlatform; label: string }[] = [
@@ -83,12 +86,28 @@ function fmtSigned(v: number): string {
   return v > 0 ? `+${fmt(v)}` : fmt(v);
 }
 
-function todayStr(offsetDays = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
+function dateToStr(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+function todayStr(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return dateToStr(d);
+}
+
+/**
+ * X 轴刻度：全量展示时标签太多，-45° 斜排才放得下（2026-12-06 用户要求）。
+ *
+ * ⚠️ recharts 的 TS 类型里 tick 没有 `angle`（React SVGProps 缺这个属性），
+ * 但运行时属性过滤白名单是放行的，所以这里断言绕过类型检查。
+ */
+const TREND_TICK = {
+  fontSize: 10,
+  angle: -45,
+  textAnchor: "end",
+} as unknown as React.SVGProps<SVGTextElement>;
 
 /** 悬停明细：当日收入 / 支出 / 净变化，多平台时带平台拆分，全 0 时明说「无记录」。 */
 function TrendTooltip({
@@ -103,7 +122,9 @@ function TrendTooltip({
   if (!row) return null;
   const rows: { label: string; value: number; color: string; signed: boolean }[] = [
     { label: "收入", value: row.income, color: C_IN, signed: true },
-    { label: "支出", value: row.expense, color: C_OUT, signed: true },
+    // ⚠️ 后端 expense 字段存的是正的消费量，界面上支出一律按负值展示
+    // （与柱子画在 0 轴下方、平台明细的「-{expense}」同一口径）
+    { label: "支出", value: -row.expense, color: C_OUT, signed: true },
     { label: "净变化", value: row.net, color: C_NET, signed: true },
   ];
   const empty = row.income === 0 && row.expense === 0 && row.net === 0;
@@ -194,10 +215,55 @@ export function CreditTrendCard() {
     void load(range, platform);
   }, [load, range, platform]);
 
-  const chartData = useMemo(
-    () => (data?.days ?? []).slice().sort((a, b) => a.date.localeCompare(b.date)),
-    [data],
-  );
+  const chartData = useMemo(() => {
+    const rows = data?.days;
+    if (!rows) return [];
+    // 范围内每天一行，没快照的天按 0 补齐（2026-12-06 用户要求）：
+    // 不补的话折线会把没记录的天直接跳过去（看着像连续变动），
+    // 柱状图的柱子也会错位，看上去像「丢了一天」。
+    const byDay = new Map(rows.map((r) => [r.date, r]));
+    const [from, to] =
+      range.mode === "days"
+        ? [todayStr(-(range.days - 1)), todayStr()]
+        : [range.from, range.to];
+    if (!from || !to || from > to) return [];
+    const out: TrendRow[] = [];
+    const cur = new Date(`${from}T00:00:00`);
+    const end = new Date(`${to}T00:00:00`);
+    // 上限保护：自定义范围再大也只画 400 天，避免误操作把页面卡死
+    while (cur <= end && out.length < 400) {
+      const key = dateToStr(cur);
+      const row: TrendRow = {
+        // 默认值在前、真实行在后：有数据的天整体覆盖，没数据的天保持 0
+        date: key,
+        day: key.slice(5),
+        income: 0,
+        expense: 0,
+        net: 0,
+        expenseDown: 0,
+        ...byDay.get(key),
+      };
+      // expenseDown = 支出的负值（实体字段）：柱状图要把它画到 0 轴下方。
+      // ⚠️ 不要用函数 dataKey 现场取负 —— recharts 在 stack 模式下对函数
+      // dataKey 的系列算不出栈值，收入段会整列消失（2026-12-06 实测）。
+      row.expenseDown = -row.expense;
+      out.push(row);
+      cur.setDate(cur.getDate() + 1);
+    }
+    return out;
+  }, [data, range]);
+
+  /** Y 轴上下对称（2026-12-06 用户要求）：±最大绝对值（百位取整，刻度好看），
+      0 基线永远居中，收入段和支出段的可视空间才对等。 */
+  const yAxisDomain = useMemo<[number, number]>(() => {
+    let m = 0;
+    for (const r of chartData) {
+      m = Math.max(m, Math.abs(r.income), Math.abs(r.expense), Math.abs(r.net));
+    }
+    if (m <= 0) return [-100, 100]; // 全 0（无记录）：默认 ±100，刻度 0/50/100 上下对称
+    const nice = Math.ceil(m / 100) * 100;
+    return [-nice, nice];
+  }, [chartData]);
 
   /**
    * 空态归类：完全没有快照 / 有点但不够算差 / 范围内无变动。
@@ -303,7 +369,9 @@ export function CreditTrendCard() {
           <Input
             type="date"
             className="h-7 w-[130px] px-2 text-xs"
-            value={range.mode === "custom" ? range.from : todayStr(-30)}
+            /* 快捷档位下日期框要跟着档位走（2026-12-06 用户要求）：
+               近 7 天显示今天-6，近 30 天显示今天-29……与图表实际范围同一口径 */
+            value={range.mode === "custom" ? range.from : todayStr(-(range.days - 1))}
             onChange={(e) => {
               const from = e.target.value;
               setRange(
@@ -323,7 +391,7 @@ export function CreditTrendCard() {
               setRange(
                 range.mode === "custom"
                   ? { ...range, to }
-                  : { mode: "custom", from: todayStr(-30), to },
+                  : { mode: "custom", from: todayStr(-(range.days - 1)), to },
               );
             }}
           />
@@ -398,27 +466,50 @@ export function CreditTrendCard() {
           </div>
         ) : (
           <>
-            <div className="h-44 w-full">
+            {/* credit-trend-chart：刻度颜色靠 index.css 里的作用域规则
+                （SVG 属性带 var() 在 WebView2 里解析不了，样式表才能生效） */}
+            <div className="credit-trend-chart h-44 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 {chartType === "bar" ? (
-                  <ComposedChart data={chartData} margin={{ top: 6, right: 4, bottom: 0, left: -14 }}>
+                  <ComposedChart
+                    data={chartData}
+                    margin={{ top: 6, right: 4, bottom: 0, left: -14 }}
+                    /* sign（= d3 offsetSign）：正值从 0 向上堆、负值从 0 向下堆
+                       （收入/支出同柱各占一侧）。默认的 none offset 会把负段接在
+                       前一段顶端继续累加，绿色支出段整段盖住红色收入段 ——
+                       2026-12-06 「看不到红和蓝」的真凶。 */
+                    stackOffset="sign"
+                  >
                     <CartesianGrid stroke="hsl(var(--border))" strokeDasharray="2 4" vertical={false} />
+                    {/* 0 基线即轴线（正负分界处）；颜色走 CSS（SVG 属性里 var() 解析不了） */}
+                    <ReferenceLine y={0} className="trend-zero-axis" />
                     <XAxis
                       dataKey="day"
-                      tick={{ fontSize: 10 }}
+                      tick={TREND_TICK}
                       stroke="hsl(var(--muted-foreground))"
-                      interval="preserveStartEnd"
-                      minTickGap={18}
+                      /* 跨度长时按数据量自动间隔（约 12 个标签）。⚠️ recharts 的
+                         interval=N 是「每隔 N+1 个显示一个」：N=1 会砍掉一半，
+                         所以这里算出 N 后要减 1；近 7 天减到 0 = 全部显示 */
+                      interval={Math.max(0, Math.round(chartData.length / 12) - 1)}
+                      height={46}
+                      tickMargin={2}
+                      /* 轴线移到 y=0 基线（下方 ReferenceLine），图底只留日期刻度 */
+                      axisLine={false}
                     />
                     <YAxis
                       tick={{ fontSize: 10 }}
                       stroke="hsl(var(--muted-foreground))"
                       width={46}
+                      domain={yAxisDomain}
                       tickFormatter={(v: number) => fmt(v)}
                     />
                     <Tooltip content={<TrendTooltip />} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
-                    <Bar dataKey="income" name="收入" fill={C_IN} radius={[2, 2, 0, 0]} maxBarSize={16} isAnimationActive={false} />
-                    <Bar dataKey="expense" name="支出" fill={C_OUT} radius={[2, 2, 0, 0]} maxBarSize={16} isAnimationActive={false} />
+                    {/* 一根柱承载三个值（2026-12-06 用户要求）：同一 stackId 把
+                        收入（0 轴向上）与支出（0 轴向下，expenseDown 实体字段）合成一根柱，
+                        净变化由折线在同一根柱上表达。
+                        Tooltip 读的是原始行数据（expense 正值），不受影响。 */}
+                    <Bar dataKey="income" stackId="flow" name="收入" fill={C_IN} radius={[2, 2, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+                    <Bar dataKey="expenseDown" stackId="flow" name="支出" fill={C_OUT} radius={[0, 0, 2, 2]} maxBarSize={24} isAnimationActive={false} />
                     <Line
                       type="monotone"
                       dataKey="net"
@@ -432,22 +523,31 @@ export function CreditTrendCard() {
                 ) : (
                   <ComposedChart data={chartData} margin={{ top: 6, right: 4, bottom: 0, left: -14 }}>
                     <CartesianGrid stroke="hsl(var(--border))" strokeDasharray="2 4" vertical={false} />
+                    {/* 0 基线即轴线（正负分界处）；颜色走 CSS（SVG 属性里 var() 解析不了） */}
+                    <ReferenceLine y={0} className="trend-zero-axis" />
                     <XAxis
                       dataKey="day"
-                      tick={{ fontSize: 10 }}
+                      tick={TREND_TICK}
                       stroke="hsl(var(--muted-foreground))"
-                      interval="preserveStartEnd"
-                      minTickGap={18}
+                      /* 跨度长时按数据量自动间隔（约 12 个标签）。⚠️ recharts 的
+                         interval=N 是「每隔 N+1 个显示一个」：N=1 会砍掉一半，
+                         所以这里算出 N 后要减 1；近 7 天减到 0 = 全部显示 */
+                      interval={Math.max(0, Math.round(chartData.length / 12) - 1)}
+                      height={46}
+                      tickMargin={2}
+                      /* 轴线移到 y=0 基线（下方 ReferenceLine），图底只留日期刻度 */
+                      axisLine={false}
                     />
                     <YAxis
                       tick={{ fontSize: 10 }}
                       stroke="hsl(var(--muted-foreground))"
                       width={46}
+                      domain={yAxisDomain}
                       tickFormatter={(v: number) => fmt(v)}
                     />
                     <Tooltip content={<TrendTooltip />} cursor={{ stroke: "hsl(var(--border))" }} />
                     <Line type="monotone" dataKey="income" name="收入" stroke={C_IN} strokeWidth={1.6} dot={false} isAnimationActive={false} />
-                    <Line type="monotone" dataKey="expense" name="支出" stroke={C_OUT} strokeWidth={1.6} dot={false} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="expenseDown" name="支出" stroke={C_OUT} strokeWidth={1.6} dot={false} isAnimationActive={false} />
                     <Line type="monotone" dataKey="net" name="净变化" stroke={C_NET} strokeWidth={1.6} strokeDasharray="4 3" dot={false} isAnimationActive={false} />
                   </ComposedChart>
                 )}

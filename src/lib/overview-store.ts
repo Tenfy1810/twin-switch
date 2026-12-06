@@ -131,15 +131,16 @@ export function refreshOverview(): Promise<void> {
 }
 
 /** 记住首页扫出来的可回收空间：先更新内存（立刻可见），再写回后端缓存。 */
-export function rememberReclaim(traeBytes: number, wbBytes: number): void {
+export function rememberReclaim(traeBytes: number, wbBytes: number, qoderBytes: number): void {
   const reclaim: OverviewReclaimCache = {
     traeBytes,
     wbBytes,
-    totalBytes: traeBytes + wbBytes,
+    qoderBytes,
+    totalBytes: traeBytes + wbBytes + qoderBytes,
     at: Date.now(),
   };
   emit({ ...state, reclaim });
-  void api.appOverviewSaveReclaim(traeBytes, wbBytes).catch(() => {
+  void api.appOverviewSaveReclaim(traeBytes, wbBytes, qoderBytes).catch(() => {
     // 写缓存失败只影响下次启动速度，不影响本次展示
   });
 }

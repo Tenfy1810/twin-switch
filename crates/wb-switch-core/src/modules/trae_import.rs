@@ -3920,7 +3920,7 @@ fn import_sessions_from(
 
     // ⚠️ 目标客户端必须「本机自己能跑起来」。
     //
-    // 2026-10 官方把 TRAE SOLO 并进 Trae 之后（`solo-cn → trae-cn` / `solo-intl → trae-intl`），
+    // 2026-10 官方把 TRAE SOLO 并进 Trae 之后（`solo-cn → trae-cn`），
     // SOLO 的数据目录与登录态**都还在**（列表里照常显示、照常有账号候选、`database_path`
     // 也检查得到库），但它已经没有自己的程序了 —— 会话写进那个库**不会报任何错**，
     // 只是客户端永远不会去读它。用户看到的是「导入成功，但在客户端里找不到」，比直接拒绝难排查得多。

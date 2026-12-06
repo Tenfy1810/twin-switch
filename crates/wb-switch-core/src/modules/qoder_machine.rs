@@ -72,12 +72,11 @@ impl MachineIdentity {
     }
 }
 
-/// 读客户端自己写的 `auth.machine-id`（两个版本各一份，按区域取且**不跨区兜底**）。
+/// 读客户端自己写的 `auth.machine-id`（按区域取且**不跨区兜底**；国际版已下线）。
 fn machine_id_from_client(region: QoderRegion) -> Option<String> {
     let appdata = std::env::var_os("APPDATA")?;
     let dir = match region {
         QoderRegion::Cn => "com.qodercn.app.stable",
-        QoderRegion::Global => "com.qoder.app.stable",
     };
     let path = PathBuf::from(appdata).join(dir).join("auth.machine-id");
     std::fs::read_to_string(path)
@@ -210,36 +209,30 @@ pub fn status() -> Value {
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false)
     };
-    // 顺手把两条真实取值跑一遍（内部有 30 分钟缓存），状态页看到的 must 与实际发出去的一致。
+    // 顺手把真实取值跑一遍（内部有 30 分钟缓存），状态页看到的 must 与实际发出去的一致。
     let cn = identity(QoderRegion::Cn);
-    let global = identity(QoderRegion::Global);
     json!({
         "path": config_path().display().to_string(),
         "machineCode": has("machineCode"),
         "machineToken": has("machineToken"),
         "machineType": has("machineType"),
-        "machineId": has("machineId") || machine_id_from_client(QoderRegion::Cn).is_some()
-            || machine_id_from_client(QoderRegion::Global).is_some(),
+        "machineId": has("machineId") || machine_id_from_client(QoderRegion::Cn).is_some(),
         "autoMachineId": {
             "cn": machine_id_from_client(QoderRegion::Cn),
-            "global": machine_id_from_client(QoderRegion::Global),
         },
         "hostname": hostname(),
         "machineOs": machine_os(),
         // 这份身份到底从哪来：config = 抓包/导入，umid = 本机客户端现取，none = 都没有。
         "source": {
             "cn": cn.as_ref().map(|i| i.source),
-            "global": global.as_ref().map(|i| i.source),
         },
         // 客户端版本（cosy-version 应该用它，不是本工具版本）。
-        "clientVersion": crate::modules::qoder_umid::client_version(QoderRegion::Cn)
-            .or_else(|| crate::modules::qoder_umid::client_version(QoderRegion::Global)),
+        "clientVersion": crate::modules::qoder_umid::client_version(QoderRegion::Cn),
         // 现取通道的诊断：组件在哪、跑没跑通、失败原因。
         "probe": {
             "cn": crate::modules::qoder_umid::diagnose(QoderRegion::Cn),
-            "global": crate::modules::qoder_umid::diagnose(QoderRegion::Global),
         },
-        "ready": cn.is_some() || global.is_some(),
+        "ready": cn.is_some(),
     })
 }
 
@@ -254,9 +247,6 @@ pub fn missing_identity_reason(region: QoderRegion) -> Option<String> {
     // ① 连组件都找不到 = 没装客户端（或装在非常规目录）。
     if crate::modules::qoder_umid::locate(region).is_none() {
         return Some(match region {
-            QoderRegion::Global => {
-                "本机没有找到 Qoder 客户端（国际版），因此取不到设备身份".to_string()
-            }
             QoderRegion::Cn => {
                 "本机没有找到 Qoder CN 客户端，因此取不到设备身份".to_string()
             }
@@ -269,9 +259,6 @@ pub fn missing_identity_reason(region: QoderRegion) -> Option<String> {
     // ③ 组件跑通了，但读不到客户端设备号（多半是客户端还没登录）。
     if machine_id_from_client(region).is_none() {
         return Some(match region {
-            QoderRegion::Global => {
-                "读不到客户端的设备号（auth.machine-id）—— 客户端装好了但还没登录过".to_string()
-            }
             QoderRegion::Cn => {
                 "读不到 Qoder CN 客户端的设备号（auth.machine-id）—— 客户端装好了但还没登录过"
                     .to_string()
@@ -323,7 +310,6 @@ pub const EXPORT_VERSION: u32 = 1;
 /// 导出时把 `source` 一并写上，导入方一眼能看出这份是"本机现取"还是"抓包手填"。
 pub fn export_identity() -> Result<Value, String> {
     export_identity_for(QoderRegion::Cn)
-        .or_else(|e| export_identity_for(QoderRegion::Global).map_err(|_| e))
 }
 
 /// 按区域导出（区域决定去哪个安装目录取）。
@@ -395,11 +381,9 @@ mod tests {
         // 装了 Qoder 的机器上 identity() 会走现取通道，这条断言不适用。
         let cfg = load();
         let no_cfg = cfg.get("machineCode").is_none();
-        let no_component = crate::modules::qoder_umid::locate(QoderRegion::Cn).is_none()
-            && crate::modules::qoder_umid::locate(QoderRegion::Global).is_none();
+        let no_component = crate::modules::qoder_umid::locate(QoderRegion::Cn).is_none();
         if no_cfg && no_component {
             assert!(identity(QoderRegion::Cn).is_none());
-            assert!(identity(QoderRegion::Global).is_none());
         }
     }
 

@@ -95,7 +95,7 @@ async fn main() {
     let vault = format!("{home}/trae/vault");
 
     println!("═══ A. 设备密钥对照（只比公钥指纹）═══");
-    for key in ["trae-cn", "solo-cn", "trae-intl", "solo-intl"] {
+    for key in ["trae-cn", "solo-cn"] {
         let Some(client) = trae_discover::get_client(key) else {
             continue;
         };

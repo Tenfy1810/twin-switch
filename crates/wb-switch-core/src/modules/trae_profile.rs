@@ -833,11 +833,6 @@ mod tests {
         // 去重 + 去尾部斜杠
         assert_eq!(cn.iter().filter(|h| *h == "https://api.trae.com.cn").count(), 1);
 
-        // 国际版反过来：它的 token 只认 api.trae.ai
-        let intl = candidate_hosts(&oauth, "trae-intl");
-        assert_eq!(intl[0], "https://api.trae.ai");
-        assert!(intl.contains(&"https://api.trae.com.cn".to_string()));
-
         // 未知 clientKey 也不能崩：只是少了第一档
         let unknown = candidate_hosts(&oauth, "nope");
         assert_eq!(unknown[0], "https://api.trae.com.cn");

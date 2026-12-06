@@ -14,8 +14,13 @@
 //! Trae 侧的既有约定是「登录成功自动拉一次，之后手动刷新」（见 `trae_oauth` 的注释）。
 //! 所以 [`query`] 默认吃 5 分钟内的缓存，只有 `force = true`（用户点「刷新积分」）
 //! 才真的逐个账号打接口 —— 账号数不多，但没必要每次进页面都打一遍。
+//!
+//! 2026-12-06 起多了一条**网关自动补数**路径（[`spawn_auto_refresh_if_stale`]）：
+//! 缓存缺失/超 30 分钟时后台补一次，带 5 分钟重试闸门 —— 用户明确要求三家对齐，
+//! 频控风险由闸门兜住。
 
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use crate::modules::{config, trae_profile, trae_vault};
 
@@ -352,7 +357,131 @@ pub async fn query(client_key: Option<String>, force: bool) -> Value {
         o.insert("summary".into(), summary);
     }
     config::write_cache_slot(CACHE_NAME, CACHE_VERSION, &out);
+
+    // 真实查询的控制台对账：三家共用 `[额度]` 前缀与同一格式。缓存命中不打。
+    if force {
+        if let Some(accounts) = out.get("accounts").and_then(Value::as_array) {
+            for a in accounts {
+                let name = a.get("name").and_then(Value::as_str).unwrap_or("?");
+                if a.get("ok").and_then(Value::as_bool) != Some(true) {
+                    let err = a.get("error").and_then(Value::as_str).unwrap_or("查询失败");
+                    crate::logc!("[额度] Trae {name}：查询失败（{err}）");
+                    continue;
+                }
+                let remaining = a
+                    .get("remaining")
+                    .and_then(Value::as_f64)
+                    .map(|v| format!("{v:.2} 分"))
+                    .unwrap_or_else(|| "余额未知".to_string());
+                // ⚠️ 口径必须与卡片/账号池一致：**只算有余额的包**。
+                // credit_packs 里混着大量已用完的空包（remaining=0），不过滤的话
+                // 「N 个积分包」虚高、「最早到期」会指向空包的过期日（2026-12-06
+                // 实测：卡片 15 包/12/16 到期，日志却打 24 包/12/07 到期）。
+                let live_packs: Vec<&Value> = a
+                    .get("packs")
+                    .and_then(Value::as_array)
+                    .map(|ps| {
+                        ps.iter()
+                            .filter(|p| p.get("remaining").and_then(Value::as_f64).unwrap_or(0.0) > 0.0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let pack_count = live_packs.len();
+                let soonest = live_packs
+                    .iter()
+                    .filter_map(|p| p.get("expire_at").and_then(Value::as_i64))
+                    .min()
+                    .map(|ms| format!("，最早 {} 到期", config::fmt_local_ms(ms)))
+                    .unwrap_or_default();
+                crate::logc!("[额度] Trae {name}：{remaining}，{pack_count} 个积分包{soonest}");
+            }
+        }
+    }
+
     out
+}
+
+// ---------------------------------------------------------------------------
+// 网关自动补数：与 workbuddy_credits 同一套兜底（2026-12-06 用户要求三家对齐）
+// ---------------------------------------------------------------------------
+
+/// 缓存超过该时长才算「不可信」（比 `CACHE_TTL_MS` 宽：全量查询是串行联网，
+/// 不能每个 UI 轮询都拉一次）。
+const AUTO_REFRESH_STALE_MS: i64 = 30 * 60 * 1000;
+/// 两次自动补数**尝试**之间的最小间隔：失败也不会每个请求都重试（上游对同 IP 有频控）。
+const AUTO_REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
+
+static AUTO_INFLIGHT: AtomicBool = AtomicBool::new(false);
+static AUTO_LAST_ATTEMPT: AtomicI64 = AtomicI64::new(0);
+
+/// 积分缓存是否已「不可信」：缺失，或最后扫描时间超过 `max_age_ms`。
+///
+/// 缓存槽文档是 `{version, scannedAt, payload}`，新鲜度以 `scannedAt` 为准；
+/// 注意不走 [`config::read_cache_slot`] —— 那个超过 TTL 直接当没有，而这里
+/// 恰恰要区分「30 分钟内的旧数据」和「压根没查过」。
+pub fn stale_beyond(max_age_ms: i64) -> bool {
+    match config::read_cache_json(CACHE_NAME) {
+        None => true,
+        Some(doc) => match doc.get("scannedAt").and_then(Value::as_i64) {
+            None => true,
+            Some(at) => config::now_ms() - at > max_age_ms,
+        },
+    }
+}
+
+/// 积分缓存缺失/过期时，在后台线程补一次全量查询（**非阻塞**，同一时刻最多一个）。
+///
+/// 动机与 [`crate::modules::workbuddy_credits::spawn_auto_refresh_if_stale`] 相同：
+/// 网关「积分最早过期」排序读的 `credit_packs[].expire_at` 只来自这里写下的
+/// profile.json —— 没人查过就一直是旧值，排序静默失真。Trae 侧原本的约定是
+/// 「登录拉一次、之后手动刷」（见模块头），网关路径上有 30 分钟过期 + 5 分钟
+/// 重试闸门兜着，频控风险可控。
+///
+/// 本轮选号**仍用旧数据**（选号不能停下来等联网），后续请求与账号池轮询自动跟上。
+///
+/// 返回 `true` = 这次真的拉起了一个后台刷新。
+pub fn spawn_auto_refresh_if_stale() -> bool {
+    // 没有账号就别拉线程了（空查询既浪费又会在缓存里盖上一个「刚查过」的假时间戳）。
+    if collect_targets(None).is_empty() {
+        return false;
+    }
+    if !stale_beyond(AUTO_REFRESH_STALE_MS) {
+        return false;
+    }
+    // 抢占式记时间：并发调用最多放行一个，剩下的直接走人。
+    let now = config::now_ms();
+    let last = AUTO_LAST_ATTEMPT.load(Ordering::Relaxed);
+    if now - last < AUTO_REFRESH_RETRY_MS {
+        return false;
+    }
+    if AUTO_LAST_ATTEMPT
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return false;
+    }
+    if AUTO_INFLIGHT.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("trae-credits-autorefresh".into())
+        .spawn(|| {
+            // 独立 current_thread runtime：不占调用方（tauri 命令 / 网关请求）的执行器，
+            // 网关停掉它也能把查询跑完落盘。
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let _ = rt.block_on(query(None, true));
+            }
+            AUTO_INFLIGHT.store(false, Ordering::Relaxed);
+        })
+        .is_ok();
+    if !spawned {
+        // 拉不起线程就把闸门放开，下次调用还能重试。
+        AUTO_INFLIGHT.store(false, Ordering::Relaxed);
+    }
+    spawned
 }
 
 #[cfg(test)]

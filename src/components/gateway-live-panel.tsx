@@ -327,9 +327,9 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                 <thead>
                   <tr className="border-b border-border text-left text-muted-foreground">
                     <th className="py-1 pr-2 font-normal">模型</th>
-                    <th className="w-[70px] pr-2 font-normal">请求端</th>
-                    <th className="w-[70px] pr-2 font-normal">响应端</th>
-                    <th className="w-[50px] pr-2 text-right font-normal">耗时</th>
+                    <th className="w-[70px] pr-2 text-center font-normal">请求端</th>
+                    <th className="w-[70px] pr-2 text-center font-normal">响应端</th>
+                    <th className="w-[40px] pr-2 text-center font-normal">耗时</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -343,15 +343,18 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                     snap!.active.slice(0, 6).map((a, i) => (
                         <Fragment key={`${a.model}-${i}`}>
                           <tr>
-                            <td className="max-w-[180px] truncate pr-2" title={a.model}>
+                            <td
+                              className="truncate pr-2"
+                              title={[a.model, a.key].filter(Boolean).join(" · ")}
+                            >
                               {a.model}
                               {a.key ? (
-                                <span className="ml-1 text-[10px] text-muted-foreground">
+                                <span className="ml-1 text-muted-foreground">
                                   · {a.key}
                                 </span>
                               ) : null}
                             </td>
-                            <td className="max-w-[90px] truncate pr-2">
+                            <td className="truncate pr-2 text-center">
                               {a.client ? (
                                 <span className="rounded bg-sky-600/10 px-1 font-mono text-[10px] text-sky-700 dark:text-sky-400">
                                   {a.client}
@@ -360,22 +363,22 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                                 "—"
                               )}
                             </td>
-                            <td className="max-w-[140px] truncate pr-2" title={a.upstream || undefined}>
+                            <td className="truncate pr-2 text-center" title={a.upstream || undefined}>
                               {a.upstream || "—"}
                             </td>
-                            <td className="pr-2 text-right font-mono">{secs(a.elapsedMs)}</td>
+                            <td className="pr-2 text-center font-mono">{secs(a.elapsedMs)}</td>
                           </tr>
                           {/* 进度条独占第二行：问题展示在进度条前面（限宽截断），进度条不再横贯整行 */}
                           <tr className="border-b border-border/40 last:border-b-0">
                             <td colSpan={4} className="pb-2 pr-2">
                               <div className="flex items-center gap-2">
                                 <span
-                                  className="truncate text-[11px] text-muted-foreground"
+                                  className="truncate text-muted-foreground"
                                   title={a.question || undefined}
                                 >
                                   {a.question || "—"}
                                 </span>
-                                <div className="h-[3px] min-w-[120px] flex-1 overflow-hidden rounded bg-muted">
+                                <div className="h-[5px] min-w-[120px] flex-1 overflow-hidden rounded bg-muted">
                                   <div
                                     className={cn(
                                       "h-full rounded",
@@ -384,7 +387,7 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                                     style={{ width: `${activeWidth(a.gotBytes)}%` }}
                                   />
                                 </div>
-                                <span className="w-14 shrink-0 text-right font-mono text-[10px] text-muted-foreground">
+                                <span className="w-[40px] shrink-0 text-right font-mono text-muted-foreground">
                                   {a.phase === "streaming" ? bytes(a.gotBytes) : "等首字"}
                                 </span>
                               </div>
@@ -454,40 +457,45 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
               <span>最近请求</span>
               <span>最新在上 · 内存保留 30 条</span>
             </div>
-            {(snap?.recent?.length ?? 0) === 0 ? (
-              <p className="py-2 text-[11px] text-muted-foreground">
-                还没有收尾的请求（被中断的也会留一行，不算失败）
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] table-fixed text-[11px]">
-                  <thead>
-                    <tr className="border-b border-border text-left text-muted-foreground">
-                      {/* 固定像素宽：全宽页面下百分比会把数字列拉散；问题列不设宽，吃掉剩余空间 */}
-                      <th className="w-[70px] py-1 pr-2 font-normal">时间</th>
-                      <th className="pr-2 font-normal">问题</th>
-                      <th className="w-[160px] pr-2 font-normal">模型</th>
-                      <th className="w-[70px] pr-2 font-normal">请求端</th>
-                      <th className="w-[70px] pr-2 font-normal">响应端</th>
-                      <th className="w-[50px] pr-2 text-right font-normal">耗时</th>
-                      <th className="w-[50px] pr-2 text-right font-normal">首字</th>
-                      <th className="w-[100px] pr-2 text-right font-normal">
-                        输入 / 输出 tok
-                      </th>
-                      <th className="w-[50px] font-normal">结果</th>
+            {/* 列头常显（用户 2026-12-06 要求）：没有记录时表格骨架先立好，
+                新请求一收尾列结构不跳变，也提前告诉用户每列是什么 */}
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[590px] table-fixed text-[11px]">
+                <thead>
+                  <tr className="border-b border-border text-left text-muted-foreground">
+                    {/* 固定像素宽：全宽页面下百分比会把数字列拉散；问题列不设宽，吃掉剩余空间 */}
+                    <th className="w-[70px] py-1 pr-2 font-normal">时间</th>
+                    <th className="pr-2 font-normal">问题</th>
+                    <th className="w-[110px] pr-2 text-center font-normal">模型</th>
+                    <th className="w-[70px] pr-2 text-center font-normal">请求端</th>
+                    <th className="w-[70px] pr-2 text-center font-normal">响应端</th>
+                    <th className="w-[40px] pr-2 text-center font-normal">耗时</th>
+                    <th className="w-[40px] pr-2 text-center font-normal">首字</th>
+                    <th className="w-[80px] pr-2 text-center font-normal">输入/输出</th>
+                    <th className="w-[50px] text-center font-normal">结果</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(snap?.recent?.length ?? 0) === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-2 text-center text-muted-foreground">
+                        还没有收尾的请求（被中断的也会留一行，不算失败）
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {snap!.recent.map((r, i) => (
+                  ) : (
+                    snap!.recent.map((r, i) => (
                       <tr
                         key={`${r.ts}-${i}`}
                         className="border-b border-border/40 last:border-b-0"
                       >
                         <td className="py-1 pr-2 font-mono text-muted-foreground">{clock(r.ts)}</td>
-                        <td className="max-w-[200px] truncate pr-2" title={r.question || undefined}>
+                        <td className="truncate pr-2" title={r.question || undefined}>
                           {r.question || "—"}
                         </td>
-                        <td className="max-w-[200px] truncate pr-2" title={r.model}>
+                        <td
+                          className="truncate pr-2 text-center"
+                          title={[r.model, r.key].filter(Boolean).join(" · ")}
+                        >
                           {r.model}
                           {r.key ? (
                             <span className="ml-1 text-[10px] text-muted-foreground">
@@ -495,7 +503,7 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                             </span>
                           ) : null}
                         </td>
-                        <td className="max-w-[110px] truncate pr-2">
+                        <td className="truncate pr-2 text-center">
                           {r.client ? (
                             <span className="rounded bg-sky-600/10 px-1 font-mono text-[10px] text-sky-700 dark:text-sky-400">
                               {r.client}
@@ -504,18 +512,18 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                             "—"
                           )}
                         </td>
-                        <td className="max-w-[140px] truncate pr-2" title={r.upstream || undefined}>
+                        <td className="truncate pr-2 text-center" title={r.upstream || undefined}>
                           {r.upstream || "—"}
                         </td>
-                        <td className="pr-2 text-right font-mono">{secs(r.totalMs)}</td>
-                        <td className="pr-2 text-right font-mono text-muted-foreground">
+                        <td className="pr-2 text-center font-mono">{secs(r.totalMs)}</td>
+                        <td className="pr-2 text-center font-mono text-muted-foreground">
                           {r.ttftMs == null ? "—" : secs(r.ttftMs)}
                         </td>
-                        <td className="whitespace-nowrap pr-2 text-right font-mono text-muted-foreground">
+                        <td className="whitespace-nowrap pr-2 text-center font-mono text-muted-foreground">
                           {r.promptTokens == null ? "—" : fmt(r.promptTokens)} /{" "}
                           {r.completionTokens == null ? "—" : fmt(r.completionTokens)}
                         </td>
-                        <td className="max-w-[240px]">
+                        <td className="max-w-[240px] text-center">
                           {r.aborted ? (
                             <span className="inline-flex items-center rounded bg-muted px-1.5 text-[10px] text-muted-foreground">
                               中断
@@ -539,11 +547,11 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                           )}
                         </td>
                       </tr>
-                    ))}
+                    ))
+                  )}
                   </tbody>
                 </table>
               </div>
-            )}
           </div>
         </>
       )}

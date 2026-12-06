@@ -361,10 +361,8 @@ mod tests {
         assert!(url.contains("nonce=n-1"));
         assert!(url.contains("machine_id=m-1"));
         assert!(url.contains(&format!("client_id={}", realm_spec(region).client_id)));
-        // 国内版带 redirect_uri，国际版不带（实测差异）。
+        // 国内版带 redirect_uri（实测差异；国际版已下线）。
         assert!(url.contains("redirect_uri="));
-        let global = build_authorize_url(QoderRegion::Global, "m", "n", "c");
-        assert!(!global.contains("redirect_uri="));
     }
 
     #[test]
@@ -381,7 +379,6 @@ mod tests {
     #[test]
     fn nonce_form_follows_realm() {
         assert!(nonce_for(QoderRegion::Cn).contains('-'), "国内版带横线");
-        assert!(!nonce_for(QoderRegion::Global).contains('-'), "国际版是 32 位 hex");
     }
 
 }

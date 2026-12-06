@@ -1,11 +1,14 @@
 //! Trae 客户端发现：定位各版本的用户数据目录、可执行文件与进程名（移植自 trae-switch src/discover.js）。
 //!
-//! 同一台机器可能同时装多个 Trae 客户端（国内版 / 国际版，以及合并前遗留的 SOLO），
-//! 它们的账号库相互独立；登录态只认 `storage.json` 的 `iCubeAuthInfo://*`。
+//! 同一台机器可能同时装多个 Trae 客户端，它们的账号库相互独立；
+//! 登录态只认 `storage.json` 的 `iCubeAuthInfo://*`。
 //!
-//! 2026-10 官方把 TRAE SOLO 并进 Trae（国内版 `solo-cn → trae-cn`、国际版 `solo-intl → trae-intl`）
-//! ⇒ 这两条 SOLO 记录仍留在这个表里（旧数据要能读），但**不再是可独立使用的客户端**，
+//! 2026-10 官方把 TRAE SOLO 并进 Trae（国内版 `solo-cn → trae-cn`）
+//! ⇒ SOLO 记录仍留在这个表里（旧数据要能读），但**不再是可独立使用的客户端**，
 //! 判据见 [`has_own_exe`]。
+//!
+//! 国际版（`trae-intl` / `solo-intl`）已整体下线（2026-12-07 用户要求）：**从表里删除**，
+//! 旧的国际版数据留在磁盘上、不再被读取管理。
 
 use std::path::{Path, PathBuf};
 
@@ -22,8 +25,8 @@ pub struct TraeClient {
     pub remote_host: &'static str,
     /// **已并入哪个客户端**（`None` = 仍是独立客户端）。
     ///
-    /// 2026-10 官方把 TRAE SOLO 并进了 Trae：国内版 `solo-cn → trae-cn`、
-    /// 国际版 `solo-intl → trae-intl`（两条线同一次动作）。装一个客户端，双击先开 SOLO
+    /// 2026-10 官方把 TRAE SOLO 并进了 Trae：国内版 `solo-cn → trae-cn`。
+    /// 装一个客户端，双击先开 SOLO
     /// 界面、再双击开 IDE，SOLO 自己的主程序被卸载（只剩日志）。
     /// 所以 SOLO 的**程序与进程都归承载方**，只有数据目录留在原处（成为历史数据）。
     ///
@@ -36,7 +39,7 @@ pub struct TraeClient {
     pub merged_into: Option<&'static str>,
 }
 
-pub const CLIENTS: [TraeClient; 4] = [
+pub const CLIENTS: [TraeClient; 2] = [
     TraeClient {
         key: "trae-cn",
         label: "Trae CN（国内版）",
@@ -52,22 +55,6 @@ pub const CLIENTS: [TraeClient; 4] = [
         api_host: "https://api.trae.cn",
         remote_host: "https://trae-api-cn.mchost.guru",
         merged_into: Some("trae-cn"),
-    },
-    TraeClient {
-        key: "trae-intl",
-        label: "Trae（国际版）",
-        user_data: "Trae",
-        api_host: "https://api.trae.ai",
-        remote_host: "https://api.trae.ai",
-        merged_into: None,
-    },
-    TraeClient {
-        key: "solo-intl",
-        label: "TRAE SOLO（国际版）",
-        user_data: "TRAE SOLO",
-        api_host: "https://api.trae.ai",
-        remote_host: "https://api.trae.ai",
-        merged_into: Some("trae-intl"),
     },
 ];
 
@@ -134,9 +121,9 @@ pub fn has_own_exe(client: &TraeClient) -> bool {
 /// 3. **注册表卸载项**里的 `DisplayIcon` / `InstallLocation` —— 装过就有，与是否在跑无关；
 /// 4. 固定的几个常见目录（原有逻辑）。
 ///
-/// ⚠️ 2/3 都**必须过** [`client_of_exe`] 这一关：`Trae.exe` 同时出现在国内版与国际版的
-/// 候选名里，只看文件名会把国际版的路径当成国内版的 —— 于是「切换国内版」实际启动了
-/// 国际版，而界面上一切正常。判定靠安装目录名 + `product.json` 的网关地址。
+/// ⚠️ 2/3 都**必须过** [`client_of_exe`] 这一关：`Trae.exe` 也出现在国内版的
+/// 候选名里，只看文件名认不出是哪个版本 —— 于是「切换国内版」可能启动错的客户端。
+/// 判定靠安装目录名 + `product.json` 的网关地址（国际版已下线，认不出就当 `None`）。
 fn detect_exe_own(client: &TraeClient) -> Option<PathBuf> {
     if let Some(p) = crate::modules::settings::trae_exe_override(client.key) {
         return Some(p);
@@ -157,7 +144,6 @@ fn exe_names_of(client: &TraeClient) -> [&'static str; 2] {
     match client.key {
         "trae-cn" => ["Trae CN.exe", "Trae.exe"],
         "solo-cn" => ["TRAE SOLO CN.exe", "Trae Solo.exe"],
-        "trae-intl" => ["Trae.exe", "Trae CN.exe"],
         _ => ["TRAE SOLO.exe", "Trae Solo.exe"],
     }
 }
@@ -501,7 +487,6 @@ pub fn own_process_names(client: &TraeClient) -> &'static [&'static str] {
     match client.key {
         "trae-cn" => &["Trae CN", "Trae"],
         "solo-cn" => &["TRAE SOLO CN"],
-        "trae-intl" => &["Trae"],
         _ => &["TRAE SOLO"],
     }
 }
@@ -709,18 +694,15 @@ mod tests {
         }
     }
 
-    /// ⚠️ 合并是**两条线同时**发生的，这条把「改了一半」钉死。
-    ///
-    /// 反例（真机踩过）：只写了 `solo-cn → trae-cn`，于是国内版 SOLO 从标签条上消失了，
-    /// 国际版 SOLO 还挂在上面 —— 用户看到的就是「国际版的那个怎么还在」。
-    /// 这类「同一件事只做一半」的漏改在界面上很难看出是漏改（另一条线本机可能压根没装）。
+    /// SOLO 并入承载方这条事实必须成立（旧数据要能读，承载方回退链要有终点）。
     #[test]
-    fn both_solo_lines_are_merged_into_their_own_ide() {
+    fn solo_is_merged_into_its_own_ide() {
         assert_eq!(get_client("solo-cn").unwrap().merged_into, Some("trae-cn"));
-        assert_eq!(get_client("solo-intl").unwrap().merged_into, Some("trae-intl"));
         // 承载方本身必须仍是独立客户端 —— 否则回退链没有终点。
         assert!(get_client("trae-cn").unwrap().merged_into.is_none());
-        assert!(get_client("trae-intl").unwrap().merged_into.is_none());
+        // 国际版已下线：表里不再有 intl 条目。
+        assert!(get_client("trae-intl").is_none());
+        assert!(get_client("solo-intl").is_none());
     }
 
     fn fake(key: &'static str, installed: bool, runnable: bool) -> InstalledClient {
@@ -743,7 +725,6 @@ mod tests {
     fn merged_shadow_requires_no_own_program_on_this_machine() {
         // 合并事实成立 + 本机没程序 ⇒ 影子（只剩历史数据）
         assert!(is_merged_shadow(&fake("solo-cn", true, false)));
-        assert!(is_merged_shadow(&fake("solo-intl", true, false)));
         // ⚠️ 反证一：老机器上 SOLO 还独立装着 ⇒ **不是**影子，别把它当影子处理（= 砍功能）
         assert!(!is_merged_shadow(&fake("solo-cn", true, true)));
         // ⚠️ 反证二：承载方自己永远不是影子（它没有 merged_into）

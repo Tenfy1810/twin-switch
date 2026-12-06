@@ -81,8 +81,8 @@ pub async fn discover() -> (Vec<DiscoveredModel>, Vec<SourceReport>) {
 
 // ---------------------------------------------------------------- Qoder
 
-/// 从 Qoder 的推理网关拉模型清单（COSY 签名）。两个区域各自一个来源：
-/// 国内版 `qoder-cn`、国际版 `qoder-global`。
+/// 从 Qoder 的推理网关拉模型清单（COSY 签名）。来源：国内版 `qoder-cn`
+/// （国际版已下线）。
 ///
 /// 本机 `catalog-v6` 是密文读不出，但**线上接口能给**——`chat[].key` 就是可用的模型名
 /// （`qmodel` / `dmodel` / `gmodel` 这类代号，`display_name` 才是可读名）。
@@ -91,7 +91,7 @@ async fn discover_qoder() -> (Vec<DiscoveredModel>, Vec<SourceReport>) {
 
     let mut out = Vec::new();
     let mut reports = Vec::new();
-    for region in [QoderRegion::Cn, QoderRegion::Global] {
+    for region in [QoderRegion::Cn] {
         let scope = format!("qoder-{}", region.as_str());
         let accounts = crate::modules::qoder_accounts::list(region).unwrap_or_default();
         let Some(acc) = accounts.into_iter().find(|a| a.is_usable()) else {
@@ -1319,13 +1319,13 @@ mod sync_tests {
             map.entry(m.scope.clone()).or_default().push(m.model.clone());
         }
         for (scope, list) in &map {
-            eprintln!("[{scope}] {} 个：{:?}", list.len(), &list[..list.len().min(6)]);
+            crate::logc!("[{scope}] {} 个：{:?}", list.len(), &list[..list.len().min(6)]);
         }
         for r in &reports {
-            eprintln!("  {}", r.note.chars().take(90).collect::<String>());
+            crate::logc!("  {}", r.note.chars().take(90).collect::<String>());
         }
         let cat = merge_local(map).expect("写清单失败");
-        eprintln!(
+        crate::logc!(
             "已写 {}（defaults {} 个 / local 仅本机 {} 个 / user {} 个，source={}）",
             models_file().display(),
             cat.defaults.values().map(|v| v.len()).sum::<usize>(),

@@ -170,6 +170,28 @@
   }
 }
 
+/* recharts 坐标轴刻度（2026-12-06）：
+   tick 的 fill 写在 SVG 属性上，SVG 属性里的 var() 在 WebView2 中解析失败，
+   刻度会回退成黑色。这里用样式表（CSS 规则优先级高于 SVG 属性）指定主题灰。
+   只作用于积分趋势卡（.credit-trend-chart）——
+   网关监控的刻度刻意与轴线同色（recharts 默认 fill=stroke），不能被这里盖掉。 */
+.credit-trend-chart .recharts-cartesian-axis-tick text,
+.credit-trend-chart .recharts-cartesian-axis-tick text tspan {
+  fill: var(--muted-foreground);
+}
+
+/* 轴线与刻度小线同理（2026-12-06 用户要求把轴线显示出来）：
+   axis 的 stroke 属性带 var() 同样失效，轴线一直是隐形的。 */
+.credit-trend-chart .recharts-cartesian-axis-line,
+.credit-trend-chart .recharts-cartesian-axis-tick-line {
+  stroke: var(--muted-foreground);
+}
+
+/* 0 基线（ReferenceLine y=0）：正负分界的轴线（2026-12-06 用户要求） */
+.credit-trend-chart .trend-zero-axis line {
+  stroke: var(--muted-foreground);
+}
+
 @media (min-width: 900px) {
   [aria-label="Token 总览"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
