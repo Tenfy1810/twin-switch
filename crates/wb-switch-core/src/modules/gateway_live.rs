@@ -37,9 +37,11 @@ const MIN_BUCKETS: usize = 60;
 const MAX_ACTIVE: usize = 32;
 /// 活跃条目最多活这么久（20 分钟）：兜底清扫，见 `snapshot`。
 const STALE_ACTIVE_MS: i64 = 20 * 60 * 1000;
-/// 「最近请求」表留多少条明细。为什么只在内存留：这是实时监控的补充视图，
-/// 事后对账去翻 `gateway-metrics.jsonl`（那里全量、带完整错误原文）。
-const MAX_RECENT: usize = 30;
+/// 「最近请求」表按**问题数**淘汰的阈值：最多留 30 个不同问题的行，
+/// 每个问题的行数不限（换号/中断拆多少行都保留）。
+/// 为什么只在内存留：这是实时监控的补充视图，事后对账去翻
+/// `gateway-metrics.jsonl`（那里全量、带完整错误原文）。
+const MAX_RECENT_QUESTIONS: usize = 30;
 
 /// 一个时间桶的累计值。
 #[derive(Default, Clone)]
@@ -286,12 +288,56 @@ fn upstream_display(hit_label: &str, entry_label: &str, entry_key: &str) -> Stri
     }
 }
 
-/// 往「最近请求」表里压一条（满了丢最老的）。
+/// 往「最近请求」表里压一条（2026-12-08 用户定版：**按问题数淘汰，条数不限**）。
+///
+/// 同一问题的多行（合并拆行、换号、中断改写）归为一组；已有 30 个不同问题时，
+/// 丢掉最老那个问题的**整组**行，腾出空间再压新行。条数本身不设上限 ——
+/// 一个问题拆再多行（连续换号几十次）也就多占几十条几百字节，无所谓。
 fn push_recent(st: &mut State, r: Recent) {
     st.recent.push_back(r);
-    if st.recent.len() > MAX_RECENT {
-        st.recent.pop_front();
+    // 从头部找最老问题的第一行，整组淘汰：头部是最老的行，同问题的行因为
+    // 交错收尾不一定物理连续，所以沿链扫完整个「最老问题」的连续段。
+    if distinct_question_count(&st.recent) > MAX_RECENT_QUESTIONS {
+        let oldest_q = st
+            .recent
+            .front()
+            .map(|old| {
+                if old.question.is_empty() {
+                    // 没取到问题输入的行没有分组语义，按 id 单独成组。
+                    format!("\0id{}", old.id)
+                } else {
+                    old.question.clone()
+                }
+            })
+            .unwrap_or_default();
+        while st
+            .recent
+            .front()
+            .map(|old| {
+                if old.question.is_empty() {
+                    format!("\0id{}", old.id) == oldest_q
+                } else {
+                    old.question == oldest_q
+                }
+            })
+            .unwrap_or(false)
+        {
+            st.recent.pop_front();
+        }
     }
+}
+
+/// 环形缓冲里有多少个**不同的问题**（空问题行每个单独计数，与淘汰口径一致）。
+fn distinct_question_count(recent: &VecDeque<Recent>) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for r in recent.iter() {
+        if r.question.is_empty() {
+            seen.insert(format!("\0id{}", r.id));
+        } else {
+            seen.insert(r.question.clone());
+        }
+    }
+    seen.len()
 }
 
 /// `finish` 晚于 `abandon` 到达时，把最近表里那条「中断」行改写成真实结果。
@@ -542,6 +588,91 @@ fn bslot(slot: i64, n: usize) -> usize {
 // 读取侧
 // ---------------------------------------------------------------------------
 
+/// 相邻合并后的一行（2026-12-08 用户要求）：同一问题、同一响应端、同一结果的
+/// 连续收尾行折叠成一行 —— 耗时 / token 累加、时间显示「开始–结束」、
+/// 响应端变化或中断/失败时从那一刻起另起一行重新累加。
+struct MergedRecent {
+    first_ts: i64,
+    last_ts: i64,
+    model: String,
+    scope: String,
+    key: String,
+    client: String,
+    question: String,
+    upstream: String,
+    ok: bool,
+    aborted: bool,
+    error: String,
+    /// 合并的原始请求数。
+    count: u32,
+    /// 各条 `total_ms` 之和。
+    total_ms_sum: i64,
+    /// token 之和；全为 `None` 时是 `None`（「上游没给」不冒充 0）。
+    prompt_sum: Option<i64>,
+    completion_sum: Option<i64>,
+}
+
+impl MergedRecent {
+    /// 结果分组键：中断 / 成败 / 失败原因任一不同都算不同结果，不合并。
+    fn result_key(r: &Recent) -> (bool, bool, String) {
+        (r.aborted, r.ok, r.error.clone())
+    }
+
+    ///
+    /// 2026-12-08 修正：多个会话并发时同一问题的请求会与其它问题的请求**交错**
+    /// 收尾，「只看上一行」的相邻合并会把同一问题拆成多行。改为**按问题索引**：
+    /// `open` 维护「问题 → 当前行」的映射，同一问题只要响应端+结果没变就一直
+    /// 累加到那一行，不受交错影响；结果变了或换了响应端，就关闭旧行另起新行。
+    fn push_row(open: &mut HashMap<String, usize>, rows: &mut Vec<MergedRecent>, r: &Recent) {
+        // 问题为空（没取到输入）不合并，一行就是一行。
+        let qkey = if r.question.is_empty() {
+            format!("\0id{}", r.id)
+        } else {
+            r.question.clone()
+        };
+        let rk = Self::result_key(r);
+        if let Some(&idx) = open.get(&qkey) {
+            let m = &mut rows[idx];
+            if m.upstream == r.upstream && m.aborted == rk.0 && m.ok == rk.1 && m.error == rk.2 {
+                m.last_ts = r.ts_ms;
+                m.count += 1;
+                m.total_ms_sum += r.total_ms;
+                m.prompt_sum = match (m.prompt_sum, r.prompt) {
+                    (None, None) => None,
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (Some(a), Some(b)) => Some(a + b),
+                };
+                m.completion_sum = match (m.completion_sum, r.completion) {
+                    (None, None) => None,
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (Some(a), Some(b)) => Some(a + b),
+                };
+                return;
+            }
+        }
+        rows.push(MergedRecent {
+            first_ts: r.ts_ms,
+            last_ts: r.ts_ms,
+            model: r.model.clone(),
+            scope: r.scope.clone(),
+            key: r.key.clone(),
+            client: r.client.clone(),
+            question: r.question.clone(),
+            upstream: r.upstream.clone(),
+            ok: r.ok,
+            aborted: r.aborted,
+            error: r.error.clone(),
+            count: 1,
+            total_ms_sum: r.total_ms,
+            prompt_sum: r.prompt,
+            completion_sum: r.completion,
+        });
+        open.insert(qkey, rows.len() - 1);
+    }
+}
+
 /// 给界面用的快照。`window_secs` 支持 60 / 300 / 3600（其它值就近取）。
 pub fn snapshot(window_secs: u64) -> Value {
     let now = now_ms();
@@ -642,6 +773,20 @@ pub fn snapshot(window_secs: u64) -> Value {
         .collect();
     keys.sort_by_key(|v| -(v["promptTokens"].as_i64().unwrap_or(0) + v["completionTokens"].as_i64().unwrap_or(0)));
 
+    // ⑤ 最近请求合并（2026-12-08 用户要求）：同一问题（question）+ 同一响应端
+    //   （upstream）+ 同一结果的**相邻**行合并成一行 —— 时间显示「开始–结束」，
+    //   耗时 / 输入 / 输出累加，新增「请求数」列；响应端变化或中断/失败时
+    //   从那一刻起另起一行。合并放在快照输出层：底层环形缓冲仍是一条一行，
+    //   amend 改写、容量清理都不受影响。`st.recent` 尾部最新、头部最老，
+    //   按时间从老到新扫出相邻行，最后整体反转成「最新在上」。
+    let mut merged_rows: Vec<MergedRecent> = Vec::new();
+    // 「问题 → 当前行索引」：并发会话交错收尾时同一问题仍累加到同一行（见 push_row）。
+    let mut open: HashMap<String, usize> = HashMap::new();
+    for r in st.recent.iter() {
+        MergedRecent::push_row(&mut open, &mut merged_rows, r);
+    }
+    merged_rows.reverse();
+
     // ④ KPI
     let secs = win as f64;
     let kpi = json!({
@@ -669,29 +814,26 @@ pub fn snapshot(window_secs: u64) -> Value {
             "failed": p.failed,
         })).collect::<Vec<_>>(),
         "active": active,
-        // 最近收尾的请求明细（最新在上，内存里最多 30 条）：「正在跑」只看得到进行中的，
-        // 一旦收尾就从活跃里消失，只剩桶里的计数 —— 用户想知道「刚才那条路由到了哪个号」
-        // 就没处看了（2026-12-04），所以留这份明细。
-        "recent": st
-            .recent
+        // 最近收尾的请求明细（最新在上，内存里最多 30 条）：见上面 ⑤ 的合并说明。
+        "recent": merged_rows
             .iter()
-            .rev()
-            .map(|r| {
+            .map(|m| {
                 json!({
-                    "ts": r.ts_ms,
-                    "model": r.model,
-                    "scope": r.scope,
-                    "key": if r.key.is_empty() { Value::Null } else { json!(r.key) },
-                    "client": if r.client.is_empty() { Value::Null } else { json!(r.client) },
-                    "question": if r.question.is_empty() { Value::Null } else { json!(r.question) },
-                    "upstream": r.upstream,
-                    "ok": r.ok,
-                    "aborted": r.aborted,
-                    "error": if r.error.is_empty() { Value::Null } else { json!(r.error) },
-                    "ttftMs": r.ttft_ms,
-                    "totalMs": r.total_ms,
-                    "promptTokens": r.prompt,
-                    "completionTokens": r.completion,
+                    "ts": m.first_ts,
+                    "endTs": m.last_ts,
+                    "model": m.model,
+                    "scope": m.scope,
+                    "key": if m.key.is_empty() { Value::Null } else { json!(m.key) },
+                    "client": if m.client.is_empty() { Value::Null } else { json!(m.client) },
+                    "question": if m.question.is_empty() { Value::Null } else { json!(m.question) },
+                    "upstream": m.upstream,
+                    "ok": m.ok,
+                    "aborted": m.aborted,
+                    "error": if m.error.is_empty() { Value::Null } else { json!(m.error) },
+                    "requests": m.count,
+                    "totalMs": m.total_ms_sum,
+                    "promptTokens": m.prompt_sum,
+                    "completionTokens": m.completion_sum,
                 })
             })
             .collect::<Vec<_>>(),
@@ -1141,7 +1283,9 @@ mod tests {
         assert_eq!(row["promptTokens"], json!(7));
         assert_eq!(row["completionTokens"], json!(3));
         assert_eq!(row["totalMs"], json!(900));
-        assert_eq!(row["ttftMs"], json!(120));
+        // 2026-12-08 合并展示：单行 count = 1，ts/endTs 同刻
+        assert_eq!(row["requests"], json!(1));
+        assert_eq!(row["endTs"], row["ts"]);
         // 桶里只存归零后的值，None 会变 0；最近表必须保住「上游没给」这个事实。
         let id2 = start("m-recent-2", "trae-cn", None);
         finish(id2, true, None, None, None, false, "", 100, "");
@@ -1174,16 +1318,121 @@ mod tests {
         assert_eq!(row["error"], json!(null));
     }
 
-    /// 环形缓冲：超过 30 条丢最老的，快照不会无限膨胀。
+    /// 环形缓冲按**问题数**淘汰：超过 30 个问题时丢最老问题的整组行；
+    /// 同一问题的行数不限（2026-12-08 用户定版：30 个问题，条数不限制）。
     #[test]
     fn recent_is_bounded() {
         let _g = tlock();
-        for _ in 0..(MAX_RECENT + 5) {
+        // 35 个不同问题（各 1 行）→ 应被裁到 30 个问题 / 30 行
+        for i in 0..(MAX_RECENT_QUESTIONS + 5) {
             let id = start("m-ring", "trae-cn", None);
+            set_question(id, &format!("问题{i}"));
             finish(id, true, None, None, None, false, "", 10, "");
         }
         let n = snapshot(60)["recent"].as_array().unwrap().len();
-        assert!(n <= MAX_RECENT, "最近表应当有上限，实际 {n} 条");
+        assert!(
+            n <= MAX_RECENT_QUESTIONS,
+            "最近表应当按问题数淘汰，实际 {n} 条"
+        );
+        // 同一问题 40 行（连续换响应端拆行）→ 全部保留，一个都不丢
+        for i in 0..40 {
+            let id = start("m-ring2", "trae-cn", None);
+            set_question(id, "同一个问题换号狂魔");
+            set_upstream(id, "workbuddy:acc-x", &format!("号{i}"));
+            finish(id, true, None, None, None, false, &format!("号{i}"), 10, "");
+        }
+        let binding = snapshot(60);
+        let arr = binding["recent"].as_array().unwrap();
+        let n2 = arr
+            .iter()
+            .filter(|v| v["model"] == json!("m-ring2"))
+            .count();
+        assert_eq!(n2, 40, "同一问题的行数不限，40 行都应保留");
+    }
+
+    /// 2026-12-08 用户要求：最近请求表按「问题 + 响应端 + 结果」合并展示 ——
+    /// 同问题同响应端同结果的行累加（耗时/token/请求数），响应端变化或中断时另起一行。
+    /// 多会话并发时请求交错收尾，同一问题也要合到同一行（按问题索引，不看物理相邻）。
+    #[test]
+    fn recent_merges_same_question_upstream_result() {
+        let _g = tlock();
+        // 同问题、同响应端、同结果 ×3 → 合并成一行，累计
+        for _ in 0..3 {
+            let id = start("m-merge", "workbuddy-cn", None);
+            set_question(id, "帮我写个爬虫");
+            set_upstream(id, "workbuddy:acc-m", "九号");
+            finish(
+                id,
+                true,
+                Some(10),
+                Some(5),
+                None,
+                false,
+                "九号",
+                100,
+                "",
+            );
+        }
+        // 响应端变化 → 另起一行
+        let id = start("m-merge", "workbuddy-cn", None);
+        set_question(id, "帮我写个爬虫");
+        set_upstream(id, "workbuddy:acc-m2", "十号");
+        finish(id, true, Some(1), Some(1), None, false, "十号", 50, "");
+        // 中断 → 另起一行（即使响应端同）
+        let id = start("m-merge", "workbuddy-cn", None);
+        set_question(id, "帮我写个爬虫");
+        set_upstream(id, "workbuddy:acc-m2", "十号");
+        abandon(id);
+
+        let snap = snapshot(60);
+        let arr = snap["recent"].as_array().unwrap();
+        let rows: Vec<&serde_json::Value> = arr
+            .iter()
+            .filter(|v| v["model"] == json!("m-merge"))
+            .collect();
+        assert_eq!(rows.len(), 3, "同问题应有 3 行：成功×3合并、换号成功、中断");
+        // 最新在上：中断行第一、换号行第二、合并行第三
+        assert_eq!(rows[0]["aborted"], json!(true));
+        assert_eq!(rows[1]["upstream"], json!("wb · 十号"));
+        let merged = rows[2];
+        assert_eq!(merged["requests"], json!(3));
+        assert_eq!(merged["totalMs"], json!(300));
+        assert_eq!(merged["promptTokens"], json!(30));
+        assert_eq!(merged["completionTokens"], json!(15));
+        assert_eq!(merged["upstream"], json!("wb · 九号"));
+    }
+
+    /// 多会话并发：两个问题的请求交错收尾，各自仍应合并成各自的一行，
+    /// 不能因为物理不相邻就拆散（2026-12-08 用户反馈）。
+    #[test]
+    fn recent_merges_interleaved_questions() {
+        let _g = tlock();
+        for _ in 0..3 {
+            let a = start("m-x", "workbuddy-cn", None);
+            let b = start("m-x", "workbuddy-cn", None);
+            set_question(a, "问题A");
+            set_question(b, "问题B");
+            set_upstream(a, "workbuddy:acc-a", "甲号");
+            set_upstream(b, "workbuddy:acc-b", "乙号");
+            // 交错收尾：A、B 各自完整走完一轮，共 3 轮
+            finish(a, true, Some(2), Some(1), None, false, "甲号", 10, "");
+            finish(b, true, Some(3), Some(1), None, false, "乙号", 20, "");
+        }
+        let snap = snapshot(60);
+        let arr = snap["recent"].as_array().unwrap();
+        let a_rows: Vec<&serde_json::Value> = arr
+            .iter()
+            .filter(|v| v["model"] == json!("m-x") && v["upstream"] == json!("wb · 甲号"))
+            .collect();
+        let b_rows: Vec<&serde_json::Value> = arr
+            .iter()
+            .filter(|v| v["model"] == json!("m-x") && v["upstream"] == json!("wb · 乙号"))
+            .collect();
+        assert_eq!(a_rows.len(), 1, "交错的 A 问题应合并成 1 行");
+        assert_eq!(b_rows.len(), 1, "交错的 B 问题应合并成 1 行");
+        assert_eq!(a_rows[0]["requests"], json!(3));
+        assert_eq!(b_rows[0]["requests"], json!(3));
+        assert_eq!(b_rows[0]["promptTokens"], json!(9));
     }
 
     /// 流式常态时序：客户端收完最后一帧立刻断开，`abandon` 抢在 `finish` 前面跑。

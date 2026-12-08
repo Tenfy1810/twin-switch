@@ -1384,6 +1384,8 @@ pub struct SettingsPatch {
     pub auto_link_workbuddy_sessions: Option<bool>,
     /// **真实额度定时采样间隔**（分钟；`None` = 不改；`0` = 关闭定时查询）。
     pub credit_snapshot_mins: Option<u32>,
+    /// **实时日志最近行数**（`None` = 不改）。后端夹在 [100, 5000]。
+    pub console_log_lines: Option<u32>,
     /// **诊断日志**设置（`None` = 不改）。整块覆盖：开关 / 级别 / 保留天数 / 份数 / 单文件上限。
     pub log: Option<wb_switch_core::modules::diag_log::DiagLogConfig>,
 }
@@ -1425,6 +1427,8 @@ fn settings_snapshot(s: &settings::Settings, path: &std::path::Path) -> Value {
         "qoderExe": s.qoder_exe,
         // 真实额度定时采样间隔（分钟；0 = 关闭定时查询）。
         "creditSnapshotMins": s.credit_snapshot_mins,
+        // 实时日志最近行数（界面展示口径，内核缓冲上限 5000 行）。
+        "consoleLogLines": s.console_log_lines,
         // 诊断日志设置（默认关）。
         "log": {
             "enabled": s.log.enabled,
@@ -1503,6 +1507,10 @@ pub async fn settings_set(patch: SettingsPatch) -> Result<Value, String> {
             // 0 = 关闭定时查询是**合法语义**（只剩手动刷新）；上不封顶无风险
             // （最坏只是不再采样），下限「最小 1 分钟」由前端输入框约束。
             next.credit_snapshot_mins = v;
+        }
+        if let Some(v) = patch.console_log_lines {
+            // 夹取放后端（sanitized）：手输 0 / 999999 都不会写出越界值。
+            next.console_log_lines = v;
         }
         if let Some(m) = patch.workbuddy_automation_sync_mode {
             // 值本身是强类型枚举（serde 只认 `skip` / `overwrite`），非法值在

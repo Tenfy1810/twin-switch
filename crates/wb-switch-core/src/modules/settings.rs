@@ -405,11 +405,23 @@ pub struct Settings {
     /// 按需补数，此时趋势图会退化成「只有收入、没有支出」—— 这是用户自己的选择）。
     #[serde(default = "default_credit_snapshot_mins")]
     pub credit_snapshot_mins: u32,
+    /// **实时日志最近行数**（2026-12-08 用户要求）。
+    ///
+    /// 「实时日志」页展示/保留的最近行数：内核环形缓冲上限 5000 行（见
+    /// [`crate::modules::console_log`]），本值只决定**界面**展示最近多少行。
+    /// 默认 800；最小 1（内核缓冲最多 5000 行，设再大也只展示全部）。
+    #[serde(default = "default_console_log_lines")]
+    pub console_log_lines: u32,
 }
 
 /// `credit_snapshot_mins` 的 serde 缺失键默认值 —— 必须与 `Default` impl 一致。
 fn default_credit_snapshot_mins() -> u32 {
     30
+}
+
+/// `console_log_lines` 的 serde 缺失键默认值 —— 必须与 `Default` impl 一致。
+fn default_console_log_lines() -> u32 {
+    800
 }
 
 /// **默认值必须与 serde 的 `default = "..."` 逐项一致** —— 这是本模块唯一的默认值来源。
@@ -447,6 +459,7 @@ impl Default for Settings {
             log: crate::modules::diag_log::DiagLogConfig::default(),
             qinglong: QinglongConfig::default(),
             credit_snapshot_mins: default_credit_snapshot_mins(),
+            console_log_lines: default_console_log_lines(),
         }
     }
 }
@@ -516,6 +529,9 @@ impl Settings {
             .filter(|(k, v)| !k.trim().is_empty() && !v.is_empty())
             .collect();
         self.workbuddy_exe = self.workbuddy_exe.trim().to_string();
+        // 实时日志行数下限 1（用户想只看 1 行也随他）；上限不设 —— 缓冲只有
+        // 5000 行，设再大也只是「展示全部」，没有副作用。
+        self.console_log_lines = self.console_log_lines.max(1);
         self.qoder_exe = self
             .qoder_exe
             .into_iter()

@@ -464,14 +464,14 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                 <thead>
                   <tr className="border-b border-border text-left text-muted-foreground">
                     {/* 固定像素宽：全宽页面下百分比会把数字列拉散；问题列不设宽，吃掉剩余空间 */}
-                    <th className="w-[70px] py-1 pr-2 font-normal">时间</th>
+                    <th className="w-[110px] py-1 pr-2 font-normal">时间</th>
                     <th className="pr-2 font-normal">问题</th>
                     <th className="w-[110px] pr-2 text-center font-normal">模型</th>
                     <th className="w-[70px] pr-2 text-center font-normal">请求端</th>
                     <th className="w-[70px] pr-2 text-center font-normal">响应端</th>
-                    <th className="w-[40px] pr-2 text-center font-normal">耗时</th>
-                    <th className="w-[40px] pr-2 text-center font-normal">首字</th>
+                    <th className="w-[50px] pr-2 text-center font-normal">耗时</th>
                     <th className="w-[80px] pr-2 text-center font-normal">输入/输出</th>
+                    <th className="w-[50px] pr-2 text-center font-normal">请求量</th>
                     <th className="w-[50px] text-center font-normal">结果</th>
                   </tr>
                 </thead>
@@ -488,7 +488,13 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                         key={`${r.ts}-${i}`}
                         className="border-b border-border/40 last:border-b-0"
                       >
-                        <td className="py-1 pr-2 font-mono text-muted-foreground">{clock(r.ts)}</td>
+                        {/* 同问题同响应端同结果的相邻请求合并成一行：
+                            时间显示首条开始 → 末条结束，请求量列是折叠的请求数 */}
+                        <td className="whitespace-nowrap py-1 pr-2 font-mono text-muted-foreground">
+                          {r.endTs !== r.ts
+                            ? `${clock(r.ts)}–${clock(r.endTs)}`
+                            : clock(r.ts)}
+                        </td>
                         <td className="truncate pr-2" title={r.question || undefined}>
                           {r.question || "—"}
                         </td>
@@ -516,12 +522,18 @@ export function GatewayLivePanel({ running }: { running: boolean }) {
                           {r.upstream || "—"}
                         </td>
                         <td className="pr-2 text-center font-mono">{secs(r.totalMs)}</td>
-                        <td className="pr-2 text-center font-mono text-muted-foreground">
-                          {r.ttftMs == null ? "—" : secs(r.ttftMs)}
-                        </td>
                         <td className="whitespace-nowrap pr-2 text-center font-mono text-muted-foreground">
                           {r.promptTokens == null ? "—" : fmt(r.promptTokens)} /{" "}
                           {r.completionTokens == null ? "—" : fmt(r.completionTokens)}
+                        </td>
+                        <td className="pr-2 text-center font-mono">
+                          {r.requests > 1 ? (
+                            <span className="rounded bg-foreground/[0.06] px-1.5">
+                              ×{r.requests}
+                            </span>
+                          ) : (
+                            r.requests
+                          )}
                         </td>
                         <td className="max-w-[240px] text-center">
                           {r.aborted ? (

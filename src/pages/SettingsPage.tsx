@@ -135,6 +135,8 @@ export default function SettingsPage() {
   const [autoLinkSessions, setAutoLinkSessions] = useState<boolean | null>(null);
   /** 真实额度定时采样间隔（分钟草稿；0 = 关闭定时查询）。 */
   const [snapshotMins, setSnapshotMins] = useState<number | null>(null);
+  /** 实时日志最近行数（草稿；null = 还没读到设置）。 */
+  const [consoleLogLines, setConsoleLogLines] = useState<number | null>(null);
   const [wbDraft, setWbDraft] = useState<string>("");
   const [probingWb, setProbingWb] = useState(false);
   /** Qoder 主程序路径草稿（`cn → 路径`，空 = 自动探测；国际版已下线，只填国内版）。 */
@@ -182,6 +184,7 @@ export default function SettingsPage() {
       setCompareMode(s.workbuddySessionCompareMode ?? "full");
       setAutoLinkSessions(s.autoLinkWorkbuddySessions ?? false);
       setSnapshotMins(s.creditSnapshotMins ?? 30);
+      setConsoleLogLines(s.consoleLogLines ?? 800);
       setLogDraft(s.log ?? null);
       void loadClients(false);
       void refreshLogStatus();
@@ -198,6 +201,7 @@ export default function SettingsPage() {
       setCompareMode(null);
       setAutoLinkSessions(null);
       setSnapshotMins(null);
+      setConsoleLogLines(null);
       setLogDraft(null);
       setLogStatus(null);
       setError(api.asError(cause));
@@ -229,6 +233,8 @@ export default function SettingsPage() {
         autoLinkWorkbuddySessions: autoLinkSessions ?? false,
         // 真实额度定时采样间隔：0 = 关闭定时查询；前端夹到 0..1440 分钟。
         creditSnapshotMins: snapshotMins ?? 30,
+        // 实时日志最近行数：后端夹到 [100, 5000]，回读值刷表单。
+        consoleLogLines: consoleLogLines ?? 800,
         // 日志整块覆盖（后端会 sanitized 夹区间，回读值再刷表单）。
         ...(logDraft ? { log: logDraft } : {}),
       });
@@ -245,6 +251,7 @@ export default function SettingsPage() {
       setCompareMode(next.workbuddySessionCompareMode ?? "full");
       setAutoLinkSessions(next.autoLinkWorkbuddySessions ?? false);
       setSnapshotMins(next.creditSnapshotMins ?? 30);
+      setConsoleLogLines(next.consoleLogLines ?? 800);
       setLogDraft(next.log ?? null);
       void refreshLogStatus();
       // 路径改了 ⇒ 让探测结果跟着刷新（否则下面那几行还挂着「未找到」）。
@@ -280,6 +287,9 @@ export default function SettingsPage() {
             changed.push(
               `真实额度采样间隔：${next.creditSnapshotMins === 0 ? "已关闭" : `${next.creditSnapshotMins} 分钟`}`,
             );
+          }
+          if ((snap.consoleLogLines ?? 800) !== next.consoleLogLines) {
+            changed.push(`实时日志最近行数：${next.consoleLogLines} 行`);
           }
           if (JSON.stringify(snap.backupRetention) !== JSON.stringify(next.backupRetention)) {
             changed.push("备份保留策略");
@@ -317,6 +327,7 @@ export default function SettingsPage() {
       (compareMode ?? "full") !== (snap.workbuddySessionCompareMode ?? "full") ||
       (autoLinkSessions ?? false) !== (snap.autoLinkWorkbuddySessions ?? false) ||
       (snapshotMins ?? 30) !== (snap.creditSnapshotMins ?? 30) ||
+      (consoleLogLines ?? 800) !== (snap.consoleLogLines ?? 800) ||
       (!!logDraft && JSON.stringify(logDraft) !== JSON.stringify(snap.log)));
 
   /** 放弃**所有**草稿改动。
@@ -335,6 +346,7 @@ export default function SettingsPage() {
     setCompareMode(snap.workbuddySessionCompareMode ?? "full");
     setAutoLinkSessions(snap.autoLinkWorkbuddySessions ?? false);
     setSnapshotMins(snap.creditSnapshotMins ?? 30);
+    setConsoleLogLines(snap.consoleLogLines ?? 800);
     setLogDraft(snap.log ?? null);
   }
 
@@ -455,7 +467,8 @@ export default function SettingsPage() {
   const rawTab = search.get("t");
   const tab: SettingTab = SETTING_TABS.some((t) => t.id === rawTab)
     ? (rawTab as SettingTab)
-    : "client";
+    // 默认进「通用」（2026-12-08 用户要求）：它是分区里第一个，也是最常看的。
+    : "interface";
   const setTab = (id: SettingTab) => {
     const next = new URLSearchParams(search);
     next.set("t", id);
@@ -525,6 +538,47 @@ export default function SettingsPage() {
                 {(snap?.creditSnapshotMins ?? 30) === 0 ? "已关闭" : `${snap?.creditSnapshotMins ?? 30} 分钟`}
               </strong>
               {(snapshotMins ?? 30) !== (snap?.creditSnapshotMins ?? 30) ? (
+                <strong className="text-amber-700 dark:text-amber-400"> —— 尚未保存</strong>
+              ) : null}
+            </span>
+          </div>
+          {/* ── 实时日志最近行数（2026-12-08 用户要求）──
+              「实时日志」页展示/保留的最近行数；内核环形缓冲上限 5000 行，
+              本值只决定界面展示最近多少行。后端夹到 [100, 5000]。 */}
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-3">
+            <label className="flex flex-wrap items-center gap-2 text-sm" htmlFor="console-log-lines">
+              <span className="font-medium">实时日志最近行数：</span>
+              <Input
+                id="console-log-lines"
+                type="number"
+                min={1}
+                className="h-8 w-24"
+                disabled={consoleLogLines === null}
+                value={consoleLogLines ?? ""}
+                onChange={(e) => {
+                  const v = Math.round(e.target.valueAsNumber);
+                  setConsoleLogLines(Number.isFinite(v) && v >= 1 ? v : 1);
+                }}
+              />
+              <span className="text-xs text-muted-foreground">行（默认 800，最小 1；缓冲最多存 5000 行）</span>
+            </label>
+            {/* 卡内保存按钮：与上面「真实额度定时采样」同款，走同一个 save()。 */}
+            <Button
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              disabled={saving || !dirty}
+              onClick={() => void save()}
+              data-action="saveConsoleLogLines"
+            >
+              {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+              保存
+            </Button>
+            <span className="w-full text-xs leading-5 text-muted-foreground">
+              「实时日志」页按这个数展示最近的行为 —— 内存环形缓冲上限 5000 行，
+              调大不影响内存占用，只影响界面一次展示多少。改完点「保存」即生效
+              （实时日志页每次打开都会重读）。已保存：
+              <strong className="text-foreground">{snap?.consoleLogLines ?? 800} 行</strong>
+              {(consoleLogLines ?? 800) !== (snap?.consoleLogLines ?? 800) ? (
                 <strong className="text-amber-700 dark:text-amber-400"> —— 尚未保存</strong>
               ) : null}
             </span>
@@ -1639,24 +1693,6 @@ export default function SettingsPage() {
           与 settings.json 无关，同样**放在加载态外面** —— 设置读失败时也要能改路径
           （正是磁盘紧张时最需要）。 */}
       {tab === "paths" && <DataPathsCard />}
-
-      {/* 有未保存改动时的浮动保存条。
-          ⚠️ 分区之后，「保存」按钮原来只存在于「备份」和「诊断」两栏里 ——
-          在「客户端」栏勾了「切号时同步定时任务」的人根本找不到地方保存，
-          下次进来又是原样（2026-11-11 用户反馈「这个勾选我勾了好几次」）。
-          所以改成任何一栏有改动都浮出来，不用再靠运气找到那个按钮。 */}
-      {dirty ? (
-        <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border bg-background/95 py-1.5 pr-1.5 pl-3.5 shadow-lg backdrop-blur">
-          <span className="text-xs text-muted-foreground">有未保存的改动</span>
-          <Button size="sm" variant="ghost" onClick={discard} disabled={saving}>
-            放弃
-          </Button>
-          <Button size="sm" onClick={() => void save()} disabled={saving} data-action="saveBar">
-            {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
-            保存
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }

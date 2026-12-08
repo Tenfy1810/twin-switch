@@ -1475,6 +1475,11 @@ export function settingsSet(patch: {
    * 后台循环每 30 秒重读设置，改完即时生效、不用重启。
    */
   creditSnapshotMins?: number;
+  /**
+   * 实时日志最近行数。默认 800；后端最小夹到 1（不设上限）
+   * （内核环形缓冲上限 5000 行，本值只决定界面展示最近多少行）。
+   */
+  consoleLogLines?: number;
   /** 诊断日志设置（**整块覆盖**：给全量，不是增量）。 */
   log?: DiagLogSettings;
 }): Promise<SettingsSnapshot> {
@@ -3174,10 +3179,19 @@ export interface GatewayLiveAlert {
   hint: string;
 }
 
-/** 最近收尾的请求（内存环形缓冲，最新在上，上限 30 条；重启即清空）。 */
+/**
+ * 最近收尾的请求（内存环形缓冲，最新在上，上限 30 条；重启即清空）。
+ *
+ * 2026-12-08 合并展示：同一问题 + 同一响应端 + 同一结果的**相邻**收尾行在
+ * 快照输出层折叠成一行 —— `ts` 是首条的开始时刻、`endTs` 是末条的结束时刻，
+ * `totalMs` / token 为累加值，`requests` 是折叠的原始请求数；响应端变化或
+ * 中断/失败时另起一行。
+ */
 export interface GatewayLiveRecent {
-  /** 收尾时刻（毫秒），界面格式化成 HH:MM:SS。 */
+  /** 首条收尾时刻（毫秒），与 endTs 一起显示为「开始–结束」。 */
   ts: number;
+  /** 末条收尾时刻（毫秒）；单行时与 ts 相同。 */
+  endTs: number;
   model: string;
   scope: string;
   /** 路由到的上游显示名（没有显示名时是池 key；没选到号是空串）。 */
@@ -3193,9 +3207,11 @@ export interface GatewayLiveRecent {
   aborted: boolean;
   /** 失败原因摘要；`null` = 没失败。 */
   error: string | null;
-  ttftMs: number | null;
+  /** 合并的原始请求数（2026-12-08 新增）。 */
+  requests: number;
+  /** 合并行内各请求耗时之和（2026-12-08 起为累加值）。 */
   totalMs: number;
-  /** `null` = 上游没给这项统计，不是 0。 */
+  /** 合并行内 token 之和；全为 `null` = 上游没给这项统计，不是 0。 */
   promptTokens: number | null;
   completionTokens: number | null;
 }
